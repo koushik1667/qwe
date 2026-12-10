@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { verifyFirebaseTokenWithCerts } from '../src/server/firebaseAuth.js';
+import { verifyFirebaseTokenWithCerts, verifyGoogleOAuthTokenWithJwks } from '../src/server/firebaseAuth.js';
 import { parseFirebaseConfigSnippet } from '../src/client/lib/firebase.js';
 
 function signJwt(
@@ -113,6 +113,42 @@ describe('Firebase Auth & Config Integration', () => {
     );
     expect(() => verifyFirebaseTokenWithCerts(wrongAudToken, projectId, certs, now)).toThrow(
       /audience/i,
+    );
+  });
+
+  it('verifies valid RS256 Google OAuth ID tokens with JWK public keys', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+    });
+    const jwk = publicKey.export({ format: 'jwk' }) as JsonWebKey;
+    const jwks = [{ ...jwk, kid: 'google-jwk-1' }];
+    const clientId = '183906527257-u08dvvs1uo19ul1tbrc9mqfmlmpaerdf.apps.googleusercontent.com';
+    const now = 1_800_000_000;
+
+    const token = signJwt(
+      {
+        iss: 'https://accounts.google.com',
+        aud: clientId,
+        sub: 'google-sub-99',
+        email: 'ops@gmail.com',
+        name: 'Ops Lead',
+        iat: now - 30,
+        exp: now + 3600,
+      },
+      privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+      'google-jwk-1',
+    );
+
+    const verified = verifyGoogleOAuthTokenWithJwks(token, clientId, jwks, now);
+    expect(verified).toMatchObject({
+      uid: 'google-sub-99',
+      email: 'ops@gmail.com',
+      name: 'Ops Lead',
+      mode: 'google-oauth',
+    });
+
+    expect(() => verifyGoogleOAuthTokenWithJwks(token, 'wrong-client.apps.googleusercontent.com', jwks, now)).toThrow(
+      /client id/i,
     );
   });
 });

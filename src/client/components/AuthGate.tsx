@@ -1,100 +1,72 @@
-import { useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  KeyRound,
-  Lock,
-  Mail,
-  Settings2,
-  ShieldAlert,
-  Trash2,
-} from 'lucide-react';
-import {
-  type FirebaseClientConfig,
-  clearStoredFirebaseConfig,
-  parseFirebaseConfigSnippet,
-  saveStoredFirebaseConfig,
-} from '../lib/firebase.js';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Lock, Mail, ShieldAlert } from 'lucide-react';
+import { loadGoogleGsiScript } from '../lib/googleAuth.js';
 
 interface AuthGateProps {
-  firebaseConfig: FirebaseClientConfig | null;
-  configSource: 'env' | 'server' | 'localStorage' | null;
-  requireAuth: boolean;
+  firebaseReady: boolean;
+  googleClientId: string | null;
   authLoading: boolean;
   authError: string | null;
+  onGoogleCredential: (idToken: string) => Promise<void>;
   onGoogleLogin: () => Promise<void>;
   onEmailLogin: (email: string, password: string, isRegister: boolean) => Promise<void>;
   onDemoLogin: () => void;
-  onConfigUpdated: (config: FirebaseClientConfig | null) => void;
 }
 
 export function AuthGate({
-  firebaseConfig,
-  configSource,
-  requireAuth,
+  firebaseReady,
+  googleClientId,
   authLoading,
   authError,
+  onGoogleCredential,
   onGoogleLogin,
   onEmailLogin,
   onDemoLogin,
-  onConfigUpdated,
 }: AuthGateProps) {
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [gsiReady, setGsiReady] = useState(false);
+  const gsiBtnRef = useRef<HTMLDivElement | null>(null);
 
-  const [showConfigEditor, setShowConfigEditor] = useState(!firebaseConfig);
-  const [snippetInput, setSnippetInput] = useState('');
-  const [configErr, setConfigErr] = useState<string | null>(null);
-  const [formCfg, setFormCfg] = useState<FirebaseClientConfig>({
-    apiKey: firebaseConfig?.apiKey ?? '',
-    authDomain: firebaseConfig?.authDomain ?? '',
-    projectId: firebaseConfig?.projectId ?? '',
-    storageBucket: firebaseConfig?.storageBucket ?? '',
-    messagingSenderId: firebaseConfig?.messagingSenderId ?? '',
-    appId: firebaseConfig?.appId ?? '',
-  });
+  useEffect(() => {
+    if (!googleClientId) return;
+    let mounted = true;
 
-  const handleSnippetPaste = (raw: string) => {
-    setSnippetInput(raw);
-    const parsed = parseFirebaseConfigSnippet(raw);
-    if (parsed) {
-      setFormCfg(parsed);
-      setConfigErr(null);
-    }
-  };
+    loadGoogleGsiScript()
+      .then(() => {
+        if (!mounted || !gsiBtnRef.current || !window.google?.accounts?.id) return;
+        window.google.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: (resp) => {
+            if (resp.credential) {
+              void onGoogleCredential(resp.credential);
+            }
+          },
+        });
+        gsiBtnRef.current.innerHTML = '';
+        window.google.accounts.id.renderButton(gsiBtnRef.current, {
+          type: 'standard',
+          theme: 'outline',
+          size: 'large',
+          text: 'continue_with',
+          shape: 'rectangular',
+          width: 398,
+        });
+        setGsiReady(true);
+      })
+      .catch(() => {
+        if (mounted) setGsiReady(false);
+      });
 
-  const handleSaveConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formCfg.apiKey.trim() || !formCfg.authDomain.trim() || !formCfg.projectId.trim() || !formCfg.appId.trim()) {
-      setConfigErr('apiKey, authDomain, projectId, and appId are required.');
-      return;
-    }
-    const clean: FirebaseClientConfig = {
-      apiKey: formCfg.apiKey.trim(),
-      authDomain: formCfg.authDomain.trim(),
-      projectId: formCfg.projectId.trim(),
-      storageBucket: formCfg.storageBucket?.trim() ?? '',
-      messagingSenderId: formCfg.messagingSenderId?.trim() ?? '',
-      appId: formCfg.appId.trim(),
+    return () => {
+      mounted = false;
     };
-    saveStoredFirebaseConfig(clean);
-    setConfigErr(null);
-    setShowConfigEditor(false);
-    onConfigUpdated(clean);
-  };
-
-  const handleClearConfig = () => {
-    clearStoredFirebaseConfig();
-    setFormCfg({ apiKey: '', authDomain: '', projectId: '', storageBucket: '', messagingSenderId: '', appId: '' });
-    setSnippetInput('');
-    onConfigUpdated(null);
-  };
+  }, [googleClientId, onGoogleCredential]);
 
   return (
     <div className="relative flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-[#060a12] p-4 text-slate-100">
-      {/* Subtle tactical backdrop */}
       <div
         className="pointer-events-none absolute inset-0 opacity-20"
         style={{
@@ -105,7 +77,7 @@ export function AuthGate({
 
       <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0b111e]/95 p-6 shadow-2xl backdrop-blur-xl">
         {/* Brand Header */}
-        <div className="mb-5 flex items-center gap-3">
+        <div className="mb-6 flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
             <ShieldAlert className="h-6 w-6" />
           </div>
@@ -117,36 +89,6 @@ export function AuthGate({
           </div>
         </div>
 
-        {/* Firebase Status Pill */}
-        <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/75 px-3 py-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            {firebaseConfig ? (
-              <>
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                <div className="truncate">
-                  <span className="font-medium text-emerald-300">Firebase Connected</span>
-                  <span className="ml-1.5 font-mono text-[11px] text-slate-400">
-                    ({firebaseConfig.projectId})
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <KeyRound className="h-4 w-4 shrink-0 text-amber-400" />
-                <span className="font-medium text-amber-200">Firebase Config Required</span>
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowConfigEditor((v) => !v)}
-            className="flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 transition hover:border-cyan-500/50 hover:text-cyan-200"
-          >
-            <Settings2 className="h-3 w-3" />
-            {showConfigEditor ? 'Hide' : 'Setup'}
-          </button>
-        </div>
-
         {authError && (
           <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2.5 text-xs text-rose-200">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -154,19 +96,36 @@ export function AuthGate({
           </div>
         )}
 
-        {/* Primary Google Sign-In Button */}
-        <button
-          type="button"
-          disabled={!firebaseConfig || authLoading}
-          onClick={() => void onGoogleLogin()}
-          className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 shadow-lg transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <GoogleMark />
-          {authLoading ? 'Authenticating...' : 'Sign in with Google'}
-        </button>
+        {/* Official Google Identity Services Button (Client ID) */}
+        {googleClientId && (
+          <div className="mb-3 flex flex-col items-center">
+            <div ref={gsiBtnRef} className="flex min-h-[42px] w-full justify-center overflow-hidden rounded-lg" />
+          </div>
+        )}
+
+        {/* Firebase Google Sign-In Fallback / Popup */}
+        {(!googleClientId || !gsiReady || firebaseReady) && (
+          <button
+            type="button"
+            disabled={!firebaseReady || authLoading}
+            onClick={() => void onGoogleLogin()}
+            className={`flex w-full items-center justify-center gap-2.5 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-lg transition disabled:cursor-not-allowed disabled:opacity-45 ${
+              googleClientId && gsiReady
+                ? 'border border-slate-700 bg-slate-900 text-slate-100 hover:border-cyan-500/50 hover:bg-slate-800'
+                : 'bg-white text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <GoogleMark />
+            {authLoading
+              ? 'Authenticating...'
+              : googleClientId && gsiReady
+                ? 'Sign in with Google (Firebase)'
+                : 'Sign in with Google'}
+          </button>
+        )}
 
         {/* Secondary Email/Password Firebase Login */}
-        {firebaseConfig && (
+        {firebaseReady && (
           <div className="mt-3">
             <button
               type="button"
@@ -224,89 +183,16 @@ export function AuthGate({
           </div>
         )}
 
-        {/* Firebase Configuration Panel */}
-        {showConfigEditor && (
-          <form
-            onSubmit={handleSaveConfig}
-            className="mt-4 space-y-2.5 rounded-xl border border-cyan-500/30 bg-[#070b14]/90 p-3.5 text-xs"
+        {/* Direct Operator Access without login requirement */}
+        <div className="mt-4 border-t border-slate-800/80 pt-3">
+          <button
+            type="button"
+            onClick={onDemoLogin}
+            className="w-full rounded-xl border border-slate-700/70 bg-slate-900/50 py-2 text-xs font-medium text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200"
           >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-cyan-200">Firebase Web App Config</span>
-              {configSource === 'localStorage' && (
-                <button
-                  type="button"
-                  onClick={handleClearConfig}
-                  className="flex items-center gap-1 text-[11px] text-rose-300 hover:text-rose-200"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  Clear Saved
-                </button>
-              )}
-            </div>
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Paste your <code className="text-cyan-300">firebaseConfig</code> snippet from Firebase Console
-              (Project Settings → Web App, with Google Sign-In enabled) or add keys to{' '}
-              <code className="text-cyan-300">.env</code>.
-            </p>
-            <textarea
-              rows={3}
-              value={snippetInput}
-              onChange={(e) => handleSnippetPaste(e.target.value)}
-              placeholder={`const firebaseConfig = {\n  apiKey: "...",\n  authDomain: "...",\n  projectId: "...",\n  appId: "..."\n};`}
-              className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] text-slate-200 placeholder-slate-600 outline-none focus:border-cyan-500"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={formCfg.apiKey}
-                onChange={(e) => setFormCfg((c) => ({ ...c, apiKey: e.target.value }))}
-                placeholder="apiKey *"
-                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
-              />
-              <input
-                type="text"
-                value={formCfg.authDomain}
-                onChange={(e) => setFormCfg((c) => ({ ...c, authDomain: e.target.value }))}
-                placeholder="authDomain *"
-                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
-              />
-              <input
-                type="text"
-                value={formCfg.projectId}
-                onChange={(e) => setFormCfg((c) => ({ ...c, projectId: e.target.value }))}
-                placeholder="projectId *"
-                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
-              />
-              <input
-                type="text"
-                value={formCfg.appId}
-                onChange={(e) => setFormCfg((c) => ({ ...c, appId: e.target.value }))}
-                placeholder="appId *"
-                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
-              />
-            </div>
-            {configErr && <p className="text-[11px] text-rose-300">{configErr}</p>}
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-cyan-500/25 py-1.5 font-semibold text-cyan-200 transition hover:bg-cyan-500/40"
-            >
-              Save &amp; Connect Firebase
-            </button>
-          </form>
-        )}
-
-        {/* Local Demo Fallback when auth isn't strictly enforced */}
-        {!requireAuth && (
-          <div className="mt-4 border-t border-slate-800/80 pt-3">
-            <button
-              type="button"
-              onClick={onDemoLogin}
-              className="w-full rounded-xl border border-slate-700/70 bg-slate-900/50 py-2 text-xs font-medium text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200"
-            >
-              Continue in Local Operator Demo Mode
-            </button>
-          </div>
-        )}
+            Continue in Local Operator Demo Mode
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -18,6 +18,7 @@ export interface FirebaseClientConfig {
   storageBucket?: string;
   messagingSenderId?: string;
   appId: string;
+  measurementId?: string;
 }
 
 const STORAGE_KEY = 'aegis_swarm_firebase_config_v1';
@@ -39,6 +40,7 @@ export function getEnvFirebaseConfig(): FirebaseClientConfig | null {
     storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
     messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
     appId,
+    measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '',
   };
 }
 

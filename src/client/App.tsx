@@ -19,6 +19,14 @@ import {
   signInWithGoogle,
   subscribeAuthState,
 } from './lib/firebase.js';
+import {
+  type GoogleOAuthSession,
+  clearGoogleOAuthSession,
+  decodeGoogleCredential,
+  getEnvGoogleClientId,
+  getSavedGoogleOAuthSession,
+  saveGoogleOAuthSession,
+} from './lib/googleAuth.js';
 import { AuthGate } from './components/AuthGate.js';
 import { TopBar, type OperatorSession } from './components/TopBar.js';
 import { TacticalMap, type SelectedEntity } from './components/TacticalMap.js';
@@ -26,6 +34,7 @@ import { SwarmPanel } from './components/SwarmPanel.js';
 
 interface AuthServerConfigResponse {
   configured: boolean;
+  googleClientId: string | null;
   requireAuth: boolean;
   clientConfig: FirebaseClientConfig | null;
 }
@@ -34,14 +43,12 @@ export default function App() {
   const [firebaseConfig, setFirebaseConfig] = useState<FirebaseClientConfig | null>(() => {
     return getEnvFirebaseConfig() ?? getStoredFirebaseConfig();
   });
-  const [configSource, setConfigSource] = useState<'env' | 'server' | 'localStorage' | null>(() => {
-    if (getEnvFirebaseConfig()) return 'env';
-    if (getStoredFirebaseConfig()) return 'localStorage';
-    return null;
-  });
-  const [requireAuth, setRequireAuth] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(() => getEnvGoogleClientId());
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [googleOAuth, setGoogleOAuth] = useState<GoogleOAuthSession | null>(() =>
+    getSavedGoogleOAuthSession(),
+  );
   const [demoOperator, setDemoOperator] = useState<OperatorSession | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -55,10 +62,11 @@ export default function App() {
     fetch('/api/auth/config')
       .then((r) => r.json())
       .then((data: AuthServerConfigResponse) => {
-        setRequireAuth(data.requireAuth);
         if (!firebaseConfig && data.clientConfig) {
           setFirebaseConfig(data.clientConfig);
-          setConfigSource('server');
+        }
+        if (!googleClientId && data.googleClientId) {
+          setGoogleClientId(data.googleClientId);
         }
       })
       .catch(() => {})
@@ -101,23 +109,35 @@ export default function App() {
         photoUrl: firebaseUser.photoURL,
       };
     }
+    if (googleOAuth) {
+      return {
+        mode: 'firebase',
+        name: googleOAuth.name,
+        email: googleOAuth.email,
+        photoUrl: googleOAuth.picture,
+      };
+    }
     return demoOperator;
-  }, [firebaseUser, demoOperator]);
+  }, [firebaseUser, googleOAuth, demoOperator]);
 
-  // Helper to attach Firebase ID token or Demo Operator headers to API requests
+  // Helper to attach Firebase/Google ID token or Demo Operator headers to API requests
   const authedFetch = useCallback(
     async (input: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       if (firebaseUser && firebaseConfig) {
         const token = await firebaseUser.getIdToken();
         headers.set('Authorization', `Bearer ${token}`);
+        headers.set('X-Auth-Provider', 'firebase');
         headers.set('X-Firebase-Project-Id', firebaseConfig.projectId);
+      } else if (googleOAuth) {
+        headers.set('Authorization', `Bearer ${googleOAuth.idToken}`);
+        headers.set('X-Auth-Provider', 'google-oauth');
       } else if (demoOperator) {
         headers.set('X-Operator-Name', demoOperator.name);
       }
       return fetch(input, { ...init, headers });
     },
-    [firebaseUser, firebaseConfig, demoOperator],
+    [firebaseUser, firebaseConfig, googleOAuth, demoOperator],
   );
 
   // Connect live simulation state & SSE stream once operator is authenticated
@@ -156,6 +176,18 @@ export default function App() {
       es.close();
     };
   }, [operator, authedFetch]);
+
+  const handleGoogleCredential = useCallback(async (idToken: string) => {
+    const decoded = decodeGoogleCredential(idToken);
+    if (!decoded) {
+      setAuthError('Received an invalid Google ID token.');
+      return;
+    }
+    saveGoogleOAuthSession(decoded);
+    setGoogleOAuth(decoded);
+    setDemoOperator(null);
+    setAuthError(null);
+  }, []);
 
   const handleGoogleLogin = useCallback(async () => {
     if (!firebaseConfig) return;
@@ -207,15 +239,13 @@ export default function App() {
       const { auth } = getFirebaseAuthInstance(firebaseConfig);
       await logoutFirebase(auth);
     }
+    if (googleOAuth) {
+      clearGoogleOAuthSession();
+      setGoogleOAuth(null);
+    }
     setDemoOperator(null);
     setState(null);
-  }, [firebaseUser, firebaseConfig]);
-
-  const handleConfigUpdated = useCallback((cfg: FirebaseClientConfig | null) => {
-    setAuthError(null);
-    setFirebaseConfig(cfg);
-    setConfigSource(cfg ? 'localStorage' : getEnvFirebaseConfig() ? 'env' : null);
-  }, []);
+  }, [firebaseUser, firebaseConfig, googleOAuth]);
 
   const handleControl = useCallback(
     async (action: 'play' | 'pause' | 'step' | 'speed' | 'reset', speed?: 1 | 2 | 4) => {
@@ -340,15 +370,14 @@ export default function App() {
   if (!operator) {
     return (
       <AuthGate
-        firebaseConfig={firebaseConfig}
-        configSource={configSource}
-        requireAuth={requireAuth}
+        firebaseReady={Boolean(firebaseConfig)}
+        googleClientId={googleClientId}
         authLoading={authLoading}
         authError={authError}
+        onGoogleCredential={handleGoogleCredential}
         onGoogleLogin={handleGoogleLogin}
         onEmailLogin={handleEmailLogin}
         onDemoLogin={handleDemoLogin}
-        onConfigUpdated={handleConfigUpdated}
       />
     );
   }
