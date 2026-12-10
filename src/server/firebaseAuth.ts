@@ -35,90 +35,130 @@ function base64UrlToBuffer(segment: string): Buffer {
   return Buffer.from(normalized + pad, 'base64');
 }
 
+interface JwtHeader {
+  alg?: string;
+  kid?: string;
+  crit?: unknown;
+}
+
+interface JwtPayload {
+  iss?: string;
+  aud?: string;
+  auth_time?: number;
+  sub?: string;
+  iat?: number;
+  exp?: number;
+  nbf?: number;
+  email?: string;
+  name?: string;
+  picture?: string;
+  firebase?: { sign_in_provider?: string };
+}
+
+function parseMaxAgeSeconds(cacheControl: string | null): number {
+  const match = (cacheControl ?? '').match(/max-age=(\d+)/);
+  const parsed = match ? Number(match[1]) : 3600;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 3600;
+}
+
+async function fetchJsonWithTimeout<T>(url: string, label: string): Promise<{ data: T; maxAgeSec: number }> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch ${label} (${res.status})`);
+  }
+  const maxAgeSec = parseMaxAgeSeconds(res.headers.get('cache-control'));
+  const data = (await res.json()) as T;
+  return { data, maxAgeSec };
+}
+
 async function getGooglePublicCerts(): Promise<Record<string, string>> {
   const now = Date.now();
   if (now < certsExpireAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
-
-  const res = await fetch(GOOGLE_CERTS_URL);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Firebase public certificates (${res.status})`);
-  }
-  const cacheControl = res.headers.get('cache-control') ?? '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-
-  cachedCerts = (await res.json()) as Record<string, string>;
+  const { data, maxAgeSec } = await fetchJsonWithTimeout<Record<string, string>>(
+    GOOGLE_CERTS_URL,
+    'Firebase public certificates',
+  );
+  cachedCerts = data;
   certsExpireAt = now + maxAgeSec * 1000;
   return cachedCerts;
 }
 
-export function verifyFirebaseTokenWithCerts(
+function parseAndVerifyRs256Jwt(
   idToken: string,
-  projectId: string,
-  certs: Record<string, string>,
-  nowSec = Math.floor(Date.now() / 1000),
-): VerifiedOperator {
+  label: string,
+  resolveKey: (kid: string) => crypto.KeyLike | string | undefined,
+  nowSec: number,
+): JwtPayload {
   const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed Firebase ID token');
+  if (parts.length !== 3 || parts.some((p) => p.length === 0)) {
+    throw new Error(`Malformed ${label} ID token`);
   }
 
   const [headerB64, payloadB64, sigB64] = parts;
-  const header = JSON.parse(base64UrlToBuffer(headerB64).toString('utf8')) as {
-    alg?: string;
-    kid?: string;
-  };
-  const payload = JSON.parse(base64UrlToBuffer(payloadB64).toString('utf8')) as {
-    iss?: string;
-    aud?: string;
-    auth_time?: number;
-    sub?: string;
-    iat?: number;
-    exp?: number;
-    email?: string;
-    name?: string;
-    picture?: string;
-    firebase?: { sign_in_provider?: string };
-  };
-
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Unsupported token algorithm or missing key ID');
+  let header: JwtHeader;
+  let payload: JwtPayload;
+  try {
+    header = JSON.parse(base64UrlToBuffer(headerB64).toString('utf8')) as JwtHeader;
+    payload = JSON.parse(base64UrlToBuffer(payloadB64).toString('utf8')) as JwtPayload;
+  } catch {
+    throw new Error(`Malformed ${label} ID token payload`);
   }
 
-  const cert = certs[header.kid];
-  if (!cert) {
-    throw new Error('Unknown Firebase signing key ID');
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid || header.crit !== undefined) {
+    throw new Error(`Unsupported ${label} token algorithm or missing key ID`);
+  }
+
+  const key = resolveKey(header.kid);
+  if (!key) {
+    throw new Error(`Unknown ${label} signing key ID`);
   }
 
   const verifier = crypto.createVerify('RSA-SHA256');
   verifier.update(`${headerB64}.${payloadB64}`);
   verifier.end();
 
-  const signature = base64UrlToBuffer(sigB64);
-  if (!verifier.verify(cert, signature)) {
-    throw new Error('Invalid Firebase token signature');
+  if (!verifier.verify(key, base64UrlToBuffer(sigB64))) {
+    throw new Error(`Invalid ${label} token signature`);
   }
 
-  if (!payload.sub || typeof payload.sub !== 'string') {
-    throw new Error('Missing token subject');
+  if (typeof payload.sub !== 'string' || payload.sub.trim().length === 0) {
+    throw new Error(`Missing ${label} token subject`);
   }
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+    throw new Error(`${label} ID token expired`);
+  }
+  if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300) {
+    throw new Error(`${label} ID token issued in the future`);
+  }
+  if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 300) {
+    throw new Error(`${label} ID token not yet valid`);
+  }
+
+  return payload;
+}
+
+/**
+ * Verifies a Firebase RS256 ID token against X.509 PEM certificates.
+ */
+export function verifyFirebaseTokenWithCerts(
+  idToken: string,
+  projectId: string,
+  certs: Record<string, string>,
+  nowSec = Math.floor(Date.now() / 1000),
+): VerifiedOperator {
+  const payload = parseAndVerifyRs256Jwt(idToken, 'Firebase', (kid) => certs[kid], nowSec);
+
   if (payload.aud !== projectId) {
     throw new Error(`Token audience mismatch (expected ${projectId})`);
   }
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
     throw new Error('Token issuer mismatch');
   }
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Firebase ID token expired');
-  }
-  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
-    throw new Error('Firebase ID token issued in the future');
-  }
 
   return {
-    uid: payload.sub,
+    uid: payload.sub!,
     email: payload.email ?? null,
     name: payload.name ?? null,
     picture: payload.picture ?? null,
@@ -140,80 +180,43 @@ async function getGoogleOAuthJwks(): Promise<GoogleJwk[]> {
   if (now < oauthJwksExpireAt && cachedOAuthJwks.length > 0) {
     return cachedOAuthJwks;
   }
-
-  const res = await fetch(GOOGLE_OAUTH_JWKS_URL);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Google OAuth JWKS (${res.status})`);
-  }
-  const cacheControl = res.headers.get('cache-control') ?? '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  const body = (await res.json()) as { keys?: GoogleJwk[] };
-  cachedOAuthJwks = body.keys ?? [];
+  const { data, maxAgeSec } = await fetchJsonWithTimeout<{ keys?: GoogleJwk[] }>(
+    GOOGLE_OAUTH_JWKS_URL,
+    'Google OAuth JWKS',
+  );
+  cachedOAuthJwks = data.keys ?? [];
   oauthJwksExpireAt = now + maxAgeSec * 1000;
   return cachedOAuthJwks;
 }
 
+/**
+ * Verifies a Google Identity Services RS256 ID token against Google OAuth JWKs.
+ */
 export function verifyGoogleOAuthTokenWithJwks(
   idToken: string,
   clientId: string,
   jwks: GoogleJwk[],
   nowSec = Math.floor(Date.now() / 1000),
 ): VerifiedOperator {
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed Google ID token');
-  }
+  const payload = parseAndVerifyRs256Jwt(
+    idToken,
+    'Google OAuth',
+    (kid) => {
+      const jwk = jwks.find((k) => k.kid === kid);
+      return jwk ? crypto.createPublicKey({ key: jwk, format: 'jwk' }) : undefined;
+    },
+    nowSec,
+  );
 
-  const [headerB64, payloadB64, sigB64] = parts;
-  const header = JSON.parse(base64UrlToBuffer(headerB64).toString('utf8')) as {
-    alg?: string;
-    kid?: string;
-  };
-  const payload = JSON.parse(base64UrlToBuffer(payloadB64).toString('utf8')) as {
-    iss?: string;
-    aud?: string;
-    sub?: string;
-    iat?: number;
-    exp?: number;
-    email?: string;
-    name?: string;
-    picture?: string;
-  };
-
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Unsupported Google token algorithm or missing key ID');
-  }
-
-  const jwk = jwks.find((k) => k.kid === header.kid);
-  if (!jwk) {
-    throw new Error('Unknown Google OAuth signing key ID');
-  }
-
-  const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-
-  if (!verifier.verify(publicKey, base64UrlToBuffer(sigB64))) {
-    throw new Error('Invalid Google OAuth token signature');
-  }
-
-  if (!payload.sub) {
-    throw new Error('Missing Google token subject');
-  }
   if (payload.aud !== clientId) {
     throw new Error('Google token client ID mismatch');
   }
   if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
     throw new Error('Google token issuer mismatch');
   }
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Google ID token expired');
-  }
 
   return {
-    uid: payload.sub,
+    uid: payload.sub!,
     email: payload.email ?? null,
     name: payload.name ?? null,
     picture: payload.picture ?? null,
@@ -271,7 +274,10 @@ export function createFirebaseAuthMiddleware() {
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
       const projectId =
-        cfg.clientConfig?.projectId || (req.headers['x-firebase-project-id'] as string | undefined) || '';
+        cfg.clientConfig?.projectId ||
+        (!cfg.requireAuth && typeof req.headers['x-firebase-project-id'] === 'string'
+          ? req.headers['x-firebase-project-id'].trim()
+          : '');
 
       if (token && authProvider === 'google-oauth' && cfg.googleClientId) {
         try {

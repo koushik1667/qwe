@@ -27,18 +27,37 @@ import type {
   Vehicle,
   WeatherHazard,
 } from '../shared/types.js';
-import { SUPPLY_META } from '../shared/types.js';
+import { SUPPLY_CATEGORIES, SUPPLY_META } from '../shared/types.js';
 import {
   computeEdgeTravelCost,
+  computeReachableNodeIds,
   evaluateNetworkHazards,
   findSafeRoute,
   isEdgeTraversable,
 } from './routing.js';
+import { parseOperatorCommand } from './commandParser.js';
 
 const SIM_MINUTES_PER_TICK = 1.8;
 const MAX_MESSAGES = 90;
 const MAX_ORDERS = 60;
 
+interface CandidatePlan {
+  supplier: SupplierHub;
+  vehicle: Vehicle;
+  leg1Nodes: string[];
+  leg1Edges: string[];
+  leg2Nodes: string[];
+  leg2Edges: string[];
+  totalMin: number;
+  totalDist: number;
+  assignQty: number;
+  score: number;
+  escalatedCapability: boolean;
+}
+
+/**
+ * Multi-agent autonomous emergency supply-chain and disaster logistics simulation engine.
+ */
 export class SwarmEngine {
   private state: SimulationState;
   private seq = 1;
@@ -440,11 +459,15 @@ export class SwarmEngine {
       sup.floodRisk = maxRisk;
     }
 
-    // Deplete demand zone supplies and assess isolation
-    const categories: SupplyCategory[] = ['medical', 'water', 'rations', 'power', 'shelter'];
+    // Deplete demand zone supplies and assess isolation in one BFS pass
+    const operationalSupplierNodes = this.state.suppliers
+      .filter((s) => s.operational)
+      .map((s) => s.nodeId);
+    const reachableNodeIds = computeReachableNodeIds(operationalSupplierNodes, this.state.edges);
+
     for (const zone of this.state.demandZones) {
       let minRatio = 1;
-      for (const cat of categories) {
+      for (const cat of SUPPLY_CATEGORIES) {
         zone.stock[cat] = Math.max(0, Math.round((zone.stock[cat] - zone.burnRatePerTick[cat]) * 10) / 10);
         minRatio = Math.min(minRatio, zone.stock[cat] / Math.max(1, zone.targetStock[cat]));
       }
@@ -457,30 +480,22 @@ export class SwarmEngine {
         zone.priority = 'MODERATE';
       }
 
-      // Check reachability from any supplier by road or air
-      const reachableByAny = this.state.suppliers.some((sup) => {
-        const road = findSafeRoute(sup.nodeId, zone.nodeId, this.state.nodes, this.state.edges, 'road').reachable;
-        const amphib = findSafeRoute(sup.nodeId, zone.nodeId, this.state.nodes, this.state.edges, 'amphibious').reachable;
-        const air = findSafeRoute(sup.nodeId, zone.nodeId, this.state.nodes, this.state.edges, 'air').reachable;
-        return road || amphib || air;
-      });
-      zone.isolated = !reachableByAny;
+      zone.isolated = !reachableNodeIds.has(zone.nodeId);
     }
   }
 
   private scanDemandTriage(): void {
-    const categories: SupplyCategory[] = ['medical', 'water', 'rations', 'power', 'shelter'];
     let createdCount = 0;
 
     // Sort zones by lowest minimum stock ratio first
     const orderedZones = [...this.state.demandZones].sort((a, b) => {
-      const minA = Math.min(...categories.map((c) => a.stock[c] / a.targetStock[c]));
-      const minB = Math.min(...categories.map((c) => b.stock[c] / b.targetStock[c]));
+      const minA = Math.min(...SUPPLY_CATEGORIES.map((c) => a.stock[c] / a.targetStock[c]));
+      const minB = Math.min(...SUPPLY_CATEGORIES.map((c) => b.stock[c] / b.targetStock[c]));
       return minA - minB;
     });
 
     for (const zone of orderedZones) {
-      for (const cat of categories) {
+      for (const cat of SUPPLY_CATEGORIES) {
         const incomingQty = this.state.orders
           .filter(
             (o) =>
@@ -554,9 +569,185 @@ export class SwarmEngine {
     );
   }
 
+  private evaluateCandidatePlans(
+    order: ReliefOrder,
+    demandZone: DemandZone,
+    idleVehicles: Vehicle[],
+  ): CandidatePlan[] {
+    const candidates: CandidatePlan[] = [];
+    let roadBlockedCount = 0;
+
+    for (const sup of this.state.suppliers) {
+      if (!sup.operational) continue;
+      const availStock = sup.inventory[order.category] - sup.reserved[order.category];
+      if (availStock < 10) continue;
+
+      for (const veh of idleVehicles) {
+        const leg1 = findSafeRoute(
+          veh.currentNodeId,
+          sup.nodeId,
+          this.state.nodes,
+          this.state.edges,
+          veh.capability,
+          veh.speedKmh,
+        );
+        if (!leg1.reachable) {
+          if (veh.capability === 'road') roadBlockedCount += 1;
+          continue;
+        }
+
+        const leg2 = findSafeRoute(
+          sup.nodeId,
+          demandZone.nodeId,
+          this.state.nodes,
+          this.state.edges,
+          veh.capability,
+          veh.speedKmh,
+        );
+        if (!leg2.reachable) {
+          if (veh.capability === 'road') roadBlockedCount += 1;
+          continue;
+        }
+
+        const assignQty = Math.min(order.quantity, Math.floor(availStock), veh.capacity);
+        if (assignQty < 8) continue;
+
+        const totalMin =
+          Math.round((leg1.estimatedMinutes + leg2.estimatedMinutes + sup.dispatchDelayMin) * 10) / 10;
+        const totalDist = Math.round((leg1.totalDistanceKm + leg2.totalDistanceKm) * 10) / 10;
+        const fillRatio = assignQty / order.quantity;
+        const riskPenalty = (leg2.avgRiskScore + sup.floodRisk) * 0.35;
+        const fuelPenalty = veh.fuelPct < 25 ? (25 - veh.fuelPct) * 0.4 : 0;
+        // Prefer saving drones/amphibious vehicles for flooded corridors unless road is blocked or urgent
+        const assetPreservePenalty =
+          veh.capability === 'air' && roadBlockedCount === 0 && order.priority !== 'CRITICAL'
+            ? 18
+            : veh.capability === 'amphibious' && leg2.maxRiskScore < 40
+              ? 8
+              : 0;
+
+        const score = fillRatio * 100 - totalMin * 0.9 - riskPenalty - assetPreservePenalty - fuelPenalty;
+
+        candidates.push({
+          supplier: sup,
+          vehicle: veh,
+          leg1Nodes: leg1.pathNodeIds,
+          leg1Edges: leg1.pathEdgeIds,
+          leg2Nodes: leg2.pathNodeIds,
+          leg2Edges: leg2.pathEdgeIds,
+          totalMin,
+          totalDist,
+          assignQty,
+          score,
+          escalatedCapability: veh.capability !== 'road' && roadBlockedCount > 0,
+        });
+      }
+    }
+
+    return candidates.sort((a, b) => b.score - a.score);
+  }
+
+  private assignCandidatePlan(
+    order: ReliefOrder,
+    demandZone: DemandZone,
+    best: CandidatePlan,
+  ): void {
+    best.supplier.reserved[order.category] += best.assignQty;
+    const remainder = order.quantity - best.assignQty;
+    if (remainder > 0) {
+      order.quantity = best.assignQty;
+      if (remainder >= 10) {
+        const splitOrder: ReliefOrder = {
+          ...order,
+          id: this.nextId('ORD'),
+          quantity: remainder,
+          status: 'SOURCING',
+          supplierId: null,
+          supplierName: null,
+          vehicleId: null,
+          vehicleCallsign: null,
+          notes: `Split remainder from ${order.id} (${best.vehicle.callsign} cap ${best.vehicle.capacity})`,
+        };
+        this.state.orders.push(splitOrder);
+        this.logMessage(
+          'SupplyOptimizer',
+          'SwarmOrchestrator',
+          'NEGOTIATION',
+          'info',
+          `Order ${order.id} split: ${best.assignQty} ${SUPPLY_META[order.category].unit} via ${best.vehicle.callsign}; ${remainder} queued in ${splitOrder.id}.`,
+        );
+      }
+    }
+
+    const veh = best.vehicle;
+    order.supplierId = best.supplier.id;
+    order.supplierName = best.supplier.name;
+    order.vehicleId = veh.id;
+    order.vehicleCallsign = veh.callsign;
+    order.status = 'DISPATCHED';
+    order.dispatchedAtTick = this.state.tick;
+    order.estimatedMinutes = best.totalMin;
+
+    veh.activeOrderId = order.id;
+    veh.cargo = { [order.category]: best.assignQty };
+    veh.cargoUnits = best.assignQty;
+    veh.etaMinutes = best.totalMin;
+    veh.totalDistanceKm = best.totalDist;
+    veh.routeProgressIdx = 0;
+    veh.segmentProgress = 0;
+
+    if (veh.currentNodeId === best.supplier.nodeId) {
+      this.loadCargoFromSupplier(veh, best.supplier, order.category, best.assignQty);
+      veh.routeNodeIds = best.leg2Nodes;
+      veh.routeEdgeIds = best.leg2Edges;
+      veh.status = 'EN_ROUTE_TO_DEMAND';
+      order.status = 'IN_TRANSIT';
+    } else {
+      veh.routeNodeIds = best.leg1Nodes;
+      veh.routeEdgeIds = best.leg1Edges;
+      veh.status = 'EN_ROUTE_TO_SUPPLIER';
+    }
+
+    this.touchAgent(
+      'SupplyOptimizer',
+      'EXECUTING',
+      `Reserved ${best.assignQty} ${SUPPLY_META[order.category].short} at ${best.supplier.name}`,
+    );
+    this.touchAgent(
+      'RouteDispatcher',
+      'ROUTING',
+      `Dispatched ${veh.callsign} -> ${demandZone.name} (${best.totalMin}m)`,
+    );
+    this.touchAgent('SwarmOrchestrator', 'EXECUTING', `Coordinated ${order.id} via ${veh.callsign}`);
+
+    if (best.escalatedCapability) {
+      this.logMessage(
+        'SwarmOrchestrator',
+        'RouteDispatcher',
+        'NEGOTIATION',
+        'warn',
+        `Ground corridors blocked for ${demandZone.name}. Escalated to ${veh.typeLabel} (${veh.callsign}) from ${best.supplier.name}.`,
+      );
+    }
+
+    this.logMessage(
+      'RouteDispatcher',
+      'Swarm',
+      'DISPATCH',
+      'success',
+      `Dispatched ${veh.callsign} (${best.assignQty} ${SUPPLY_META[order.category].label}) from ${best.supplier.name} to ${demandZone.name} — ETA ${best.totalMin}m (${best.totalDist} km).`,
+    );
+  }
+
   private runSupplyAndDispatchPass(): void {
     const pendingOrders = this.state.orders
-      .filter((o) => o.status === 'DETECTED' || o.status === 'SOURCING' || o.status === 'NEGOTIATING' || o.status === 'QUEUED')
+      .filter(
+        (o) =>
+          o.status === 'DETECTED' ||
+          o.status === 'SOURCING' ||
+          o.status === 'NEGOTIATING' ||
+          o.status === 'QUEUED',
+      )
       .sort((a, b) => b.urgencyScore - a.urgencyScore);
 
     if (pendingOrders.length === 0) {
@@ -576,93 +767,7 @@ export class SwarmEngine {
         continue;
       }
 
-      // Evaluate all feasible (Supplier, Vehicle) pairs
-      interface CandidatePlan {
-        supplier: SupplierHub;
-        vehicle: Vehicle;
-        leg1Nodes: string[];
-        leg1Edges: string[];
-        leg1Min: number;
-        leg2Nodes: string[];
-        leg2Edges: string[];
-        leg2Min: number;
-        totalMin: number;
-        totalDist: number;
-        assignQty: number;
-        score: number;
-        escalatedCapability: boolean;
-      }
-
-      const candidates: CandidatePlan[] = [];
-      let roadBlockedCount = 0;
-
-      for (const sup of this.state.suppliers) {
-        if (!sup.operational) continue;
-        const availStock = sup.inventory[order.category] - sup.reserved[order.category];
-        if (availStock < 10) continue;
-
-        for (const veh of idleVehicles) {
-          const leg1 = findSafeRoute(
-            veh.currentNodeId,
-            sup.nodeId,
-            this.state.nodes,
-            this.state.edges,
-            veh.capability,
-            veh.speedKmh,
-          );
-          if (!leg1.reachable) {
-            if (veh.capability === 'road') roadBlockedCount += 1;
-            continue;
-          }
-
-          const leg2 = findSafeRoute(
-            sup.nodeId,
-            demandZone.nodeId,
-            this.state.nodes,
-            this.state.edges,
-            veh.capability,
-            veh.speedKmh,
-          );
-          if (!leg2.reachable) {
-            if (veh.capability === 'road') roadBlockedCount += 1;
-            continue;
-          }
-
-          const assignQty = Math.min(order.quantity, Math.floor(availStock), veh.capacity);
-          if (assignQty < 8) continue;
-
-          const totalMin = Math.round((leg1.estimatedMinutes + leg2.estimatedMinutes + sup.dispatchDelayMin) * 10) / 10;
-          const totalDist = Math.round((leg1.totalDistanceKm + leg2.totalDistanceKm) * 10) / 10;
-          const fillRatio = assignQty / order.quantity;
-          const riskPenalty = (leg2.avgRiskScore + sup.floodRisk) * 0.35;
-          // Prefer saving drones/amphibious vehicles for flooded corridors unless road is blocked or urgent
-          const assetPreservePenalty =
-            veh.capability === 'air' && roadBlockedCount === 0 && order.priority !== 'CRITICAL'
-              ? 18
-              : veh.capability === 'amphibious' && leg2.maxRiskScore < 40
-                ? 8
-                : 0;
-
-          const score = fillRatio * 100 - totalMin * 0.9 - riskPenalty - assetPreservePenalty;
-
-          candidates.push({
-            supplier: sup,
-            vehicle: veh,
-            leg1Nodes: leg1.pathNodeIds,
-            leg1Edges: leg1.pathEdgeIds,
-            leg1Min: leg1.estimatedMinutes,
-            leg2Nodes: leg2.pathNodeIds,
-            leg2Edges: leg2.pathEdgeIds,
-            leg2Min: leg2.estimatedMinutes,
-            totalMin,
-            totalDist,
-            assignQty,
-            score,
-            escalatedCapability: veh.capability !== 'road' && roadBlockedCount > 0,
-          });
-        }
-      }
-
+      const candidates = this.evaluateCandidatePlans(order, demandZone, idleVehicles);
       if (candidates.length === 0) {
         order.status = 'QUEUED';
         this.touchAgent(
@@ -673,104 +778,7 @@ export class SwarmEngine {
         continue;
       }
 
-      candidates.sort((a, b) => b.score - a.score);
-      const best = candidates[0];
-
-      // Reserve inventory and handle partial capacity split if needed
-      best.supplier.reserved[order.category] += best.assignQty;
-      const remainder = order.quantity - best.assignQty;
-      if (remainder > 0) {
-        order.quantity = best.assignQty;
-        if (remainder >= 10) {
-          // Split remainder into follow-up order
-          const splitOrder: ReliefOrder = {
-            ...order,
-            id: this.nextId('ORD'),
-            quantity: remainder,
-            status: 'SOURCING',
-            supplierId: null,
-            supplierName: null,
-            vehicleId: null,
-            vehicleCallsign: null,
-            notes: `Split remainder from ${order.id} (${best.vehicle.callsign} cap ${best.vehicle.capacity})`,
-          };
-          this.state.orders.push(splitOrder);
-          this.logMessage(
-            'SupplyOptimizer',
-            'SwarmOrchestrator',
-            'NEGOTIATION',
-            'info',
-            `Order ${order.id} split: ${best.assignQty} ${SUPPLY_META[order.category].unit} via ${best.vehicle.callsign}; ${remainder} queued in ${splitOrder.id}.`,
-          );
-        }
-      }
-
-      // Assign vehicle
-      const veh = best.vehicle;
-      order.supplierId = best.supplier.id;
-      order.supplierName = best.supplier.name;
-      order.vehicleId = veh.id;
-      order.vehicleCallsign = veh.callsign;
-      order.status = 'DISPATCHED';
-      order.dispatchedAtTick = this.state.tick;
-      order.estimatedMinutes = best.totalMin;
-
-      veh.activeOrderId = order.id;
-      veh.cargo = { [order.category]: best.assignQty };
-      veh.cargoUnits = best.assignQty;
-      veh.etaMinutes = best.totalMin;
-      veh.totalDistanceKm = best.totalDist;
-
-      if (veh.currentNodeId === best.supplier.nodeId) {
-        // Already at supplier! Load and head straight to demand
-        this.loadCargoFromSupplier(veh, best.supplier, order.category, best.assignQty);
-        veh.routeNodeIds = best.leg2Nodes;
-        veh.routeEdgeIds = best.leg2Edges;
-        veh.routeProgressIdx = 0;
-        veh.segmentProgress = 0;
-        veh.status = 'EN_ROUTE_TO_DEMAND';
-        order.status = 'IN_TRANSIT';
-      } else {
-        veh.routeNodeIds = best.leg1Nodes;
-        veh.routeEdgeIds = best.leg1Edges;
-        veh.routeProgressIdx = 0;
-        veh.segmentProgress = 0;
-        veh.status = 'EN_ROUTE_TO_SUPPLIER';
-      }
-
-      this.touchAgent(
-        'SupplyOptimizer',
-        'EXECUTING',
-        `Reserved ${best.assignQty} ${SUPPLY_META[order.category].short} at ${best.supplier.name}`,
-      );
-      this.touchAgent(
-        'RouteDispatcher',
-        'ROUTING',
-        `Dispatched ${veh.callsign} -> ${demandZone.name} (${best.totalMin}m)`,
-      );
-      this.touchAgent(
-        'SwarmOrchestrator',
-        'EXECUTING',
-        `Coordinated ${order.id} via ${veh.callsign}`,
-      );
-
-      if (best.escalatedCapability) {
-        this.logMessage(
-          'SwarmOrchestrator',
-          'RouteDispatcher',
-          'NEGOTIATION',
-          'warn',
-          `Ground corridors blocked for ${demandZone.name}. Escalated to ${veh.typeLabel} (${veh.callsign}) from ${best.supplier.name}.`,
-        );
-      }
-
-      this.logMessage(
-        'RouteDispatcher',
-        'Swarm',
-        'DISPATCH',
-        'success',
-        `Dispatched ${veh.callsign} (${best.assignQty} ${SUPPLY_META[order.category].label}) from ${best.supplier.name} to ${demandZone.name} — ETA ${best.totalMin}m (${best.totalDist} km).`,
-      );
+      this.assignCandidatePlan(order, demandZone, candidates[0]);
     }
   }
 
@@ -862,35 +870,55 @@ export class SwarmEngine {
           `Autonomous Reroute #${this.state.metrics.autonomousReroutes}: ${veh.callsign} avoided ${blockedEdgeName} via ${newRoute.pathNodeIds.length - 1} safe hops (new ETA ${newRoute.estimatedMinutes}m).`,
         );
       } else {
-        // Reassign / release order back to swarm if a ground vehicle is trapped
-        if (order) {
-          if (veh.status === 'EN_ROUTE_TO_SUPPLIER' && order.supplierId) {
-            const sup = this.state.suppliers.find((s) => s.id === order.supplierId);
-            if (sup) {
-              sup.reserved[order.category] = Math.max(0, sup.reserved[order.category] - order.quantity);
-            }
-          } else if (veh.status === 'EN_ROUTE_TO_DEMAND') {
-            // Return cargo virtually to nearest operational supplier? Better: keep order queued & log alert
-          }
-          order.status = 'QUEUED';
-          order.vehicleId = null;
-          order.vehicleCallsign = null;
-        }
-        veh.status = 'IDLE';
-        veh.activeOrderId = null;
-        veh.cargo = {};
-        veh.cargoUnits = 0;
-        veh.routeNodeIds = [];
-        veh.routeEdgeIds = [];
-        this.logMessage(
-          'SwarmOrchestrator',
-          'Swarm',
-          'HAZARD_ALERT',
-          'critical',
-          `${veh.callsign} trapped by closures near ${blockedEdgeName}; mission ${order?.id ?? ''} returned to Swarm for drone/amphibious reassignment.`,
-        );
+        this.releaseTrappedVehicle(veh, order, blockedEdgeName);
       }
     }
+  }
+
+  private releaseTrappedVehicle(
+    veh: Vehicle,
+    order: ReliefOrder | undefined,
+    blockedEdgeName: string,
+  ): void {
+    if (order) {
+      const sup = order.supplierId
+        ? this.state.suppliers.find((s) => s.id === order.supplierId)
+        : undefined;
+
+      if (veh.status === 'EN_ROUTE_TO_SUPPLIER' && sup) {
+        sup.reserved[order.category] = Math.max(0, sup.reserved[order.category] - order.quantity);
+      } else if (veh.status === 'EN_ROUTE_TO_DEMAND' && veh.cargoUnits > 0) {
+        // Conserve loaded supplies by returning them to the origin or nearest operational hub
+        const salvageHub = sup ?? this.state.suppliers.find((s) => s.operational);
+        if (salvageHub) {
+          const loadedQty = veh.cargo[order.category] ?? veh.cargoUnits;
+          salvageHub.inventory[order.category] = Math.min(
+            salvageHub.capacity[order.category],
+            salvageHub.inventory[order.category] + loadedQty,
+          );
+        }
+        order.supplierId = null;
+        order.supplierName = null;
+      }
+
+      order.status = 'QUEUED';
+      order.vehicleId = null;
+      order.vehicleCallsign = null;
+    }
+
+    veh.status = 'IDLE';
+    veh.activeOrderId = null;
+    veh.cargo = {};
+    veh.cargoUnits = 0;
+    veh.routeNodeIds = [];
+    veh.routeEdgeIds = [];
+    this.logMessage(
+      'SwarmOrchestrator',
+      'Swarm',
+      'HAZARD_ALERT',
+      'critical',
+      `${veh.callsign} trapped by closures near ${blockedEdgeName}; mission ${order?.id ?? ''} returned to Swarm for drone/amphibious reassignment.`,
+    );
   }
 
   private advanceVehicles(): void {
@@ -1059,10 +1087,9 @@ export class SwarmEngine {
   }
 
   private replenishSuppliers(): void {
-    const cats: SupplyCategory[] = ['medical', 'water', 'rations', 'power', 'shelter'];
     for (const sup of this.state.suppliers) {
       if (sup.floodRisk >= 80) continue;
-      for (const cat of cats) {
+      for (const cat of SUPPLY_CATEGORIES) {
         const room = sup.capacity[cat] - sup.inventory[cat];
         if (room > 10) {
           sup.inventory[cat] = Math.min(sup.capacity[cat], sup.inventory[cat] + Math.round(room * 0.14));
@@ -1141,12 +1168,14 @@ export class SwarmEngine {
     }
   }
 
+  /**
+   * Executes a natural-language operator directive against the active swarm state.
+   */
   public executeOperatorCommand(
     rawCommand: string,
     operatorLabel?: string,
   ): { reply: string; state: SimulationState } {
     const cmd = rawCommand.trim();
-    const lower = cmd.toLowerCase();
 
     this.logMessage(
       'Operator',
@@ -1156,25 +1185,38 @@ export class SwarmEngine {
       operatorLabel ? `[${operatorLabel}] ${cmd}` : cmd,
     );
 
-    if (!cmd) {
-      return { reply: 'Enter a directive such as "status", "send 60 medical to St. Jude", "flood eastport", or "reroute".', state: this.state };
+    const intent = parseOperatorCommand(cmd, this.state.nodes, this.state.demandZones);
+
+    if (intent.type === 'empty') {
+      return {
+        reply:
+          'Enter a directive such as "sitrep", "send 60 medical to St. Jude", "flood eastport", "reroute", or "help".',
+        state: this.state,
+      };
     }
 
-    if (lower.includes('pause') || lower === 'stop') {
+    if (intent.type === 'help') {
+      const reply =
+        'Commands: "sitrep", "send <qty> <medical|water|rations|power|shelter> to <zone>", "flood|storm|landslide <location>", "reroute", "clear hazards", "pause", "resume".';
+      this.logMessage('SwarmOrchestrator', 'Swarm', 'OPERATOR_CMD', 'info', reply);
+      return { reply, state: this.state };
+    }
+
+    if (intent.type === 'pause') {
       this.setRunning(false);
       const reply = 'Simulation paused. Swarm agents holding current positions.';
       this.logMessage('SwarmOrchestrator', 'Swarm', 'OPERATOR_CMD', 'info', reply);
       return { reply, state: this.state };
     }
 
-    if (lower.includes('resume') || lower === 'play' || lower === 'start') {
+    if (intent.type === 'resume') {
       this.setRunning(true);
       const reply = 'Simulation resumed. Autonomous swarm telemetry active.';
       this.logMessage('SwarmOrchestrator', 'Swarm', 'OPERATOR_CMD', 'info', reply);
       return { reply, state: this.state };
     }
 
-    if (lower.includes('clear hazard') || lower.includes('reset weather')) {
+    if (intent.type === 'clear_hazards') {
       this.state.hazards = [];
       for (const e of this.state.edges) e.manualBlocked = false;
       evaluateNetworkHazards(this.state.nodes, this.state.edges, this.state.hazards);
@@ -1184,7 +1226,7 @@ export class SwarmEngine {
       return { reply, state: this.state };
     }
 
-    if (lower.includes('reroute') || lower.includes('rebalance')) {
+    if (intent.type === 'reroute') {
       this.rerouteThreatenedVehicles();
       this.runSupplyAndDispatchPass();
       this.recomputeMetrics();
@@ -1193,58 +1235,31 @@ export class SwarmEngine {
       return { reply, state: this.state };
     }
 
-    // Match hazard creation commands: flood / storm / landslide / block
-    if (
-      lower.includes('flood') ||
-      lower.includes('storm') ||
-      lower.includes('landslide') ||
-      lower.includes('washout')
-    ) {
-      const hazardType: HazardType = lower.includes('storm')
-        ? 'STORM_CELL'
-        : lower.includes('landslide')
-          ? 'LANDSLIDE'
-          : lower.includes('washout')
-            ? 'BRIDGE_FAILURE'
-            : 'FLOOD';
-
-      const targetNode = this.findMatchingNode(lower) ?? this.state.nodes[Math.floor(this.state.nodes.length / 2)];
+    if (intent.type === 'inject_hazard') {
       const h = this.addHazard({
-        name: `Directed ${hazardType.replace('_', ' ')} (${targetNode.name})`,
-        type: hazardType,
-        x: targetNode.x,
-        y: targetNode.y,
+        name: `Directed ${intent.hazardType.replace('_', ' ')} (${intent.targetNode.name})`,
+        type: intent.hazardType,
+        x: intent.targetNode.x,
+        y: intent.targetNode.y,
       });
-      const reply = `Injected ${h.type} near ${targetNode.name}: ${h.affectedEdgeIds.length} corridors affected; swarm rerouted active convoys.`;
+      const reply = `Injected ${h.type} near ${intent.targetNode.name}: ${h.affectedEdgeIds.length} corridors affected; swarm rerouted active convoys.`;
       return { reply, state: this.state };
     }
 
-    // Match dispatch / send / supply orders
-    if (
-      lower.includes('send') ||
-      lower.includes('dispatch') ||
-      lower.includes('deliver') ||
-      lower.includes('need') ||
-      lower.includes('sos')
-    ) {
-      const zone = this.findMatchingDemandZone(lower) ?? this.state.demandZones[0];
-      const cat = this.findMatchingCategory(lower) ?? 'medical';
-      const qtyMatch = lower.match(/\b(\d{2,3})\b/);
-      const quantity = qtyMatch ? Number(qtyMatch[1]) : 60;
+    if (intent.type === 'dispatch_order') {
       const order = this.injectOrder({
-        demandZoneId: zone.id,
-        category: cat,
-        quantity,
+        demandZoneId: intent.zone.id,
+        category: intent.category,
+        quantity: intent.quantity,
         priority: 'CRITICAL',
         notes: `Operator directive: "${cmd}"`,
       });
       const reply = order
-        ? `Order ${order.id} (${order.quantity} ${SUPPLY_META[cat].label} -> ${zone.name}) processed: status ${order.status}${order.vehicleCallsign ? ` via ${order.vehicleCallsign}` : ''}.`
+        ? `Order ${order.id} (${order.quantity} ${SUPPLY_META[intent.category].label} -> ${intent.zone.name}) processed: status ${order.status}${order.vehicleCallsign ? ` via ${order.vehicleCallsign}` : ''}.`
         : 'Unable to parse target relief zone.';
       return { reply, state: this.state };
     }
 
-    // Default: sitrep / briefing
     const criticalNames = this.state.demandZones
       .filter((z) => z.priority === 'CRITICAL')
       .map((z) => z.name)
@@ -1252,45 +1267,6 @@ export class SwarmEngine {
     const reply = `SITREP T+${this.state.tick}: Threat=${this.state.threatLevel}, Network Health=${this.state.metrics.networkHealthPct}%, Active Convoys=${this.state.metrics.ordersActive}, Delivered=${this.state.metrics.ordersDelivered}, Reroutes=${this.state.metrics.autonomousReroutes}. Critical zones: ${criticalNames || 'None'}.`;
     this.logMessage('SwarmOrchestrator', 'Swarm', 'OPERATOR_CMD', 'info', reply);
     return { reply, state: this.state };
-  }
-
-  private findMatchingDemandZone(text: string): DemandZone | undefined {
-    const keywords: Array<[string[], string]> = [
-      [['jude', 'hospital', 'trauma'], 'DEM-HOSP'],
-      [['river', 'camp', 'evac'], 'DEM-RIVER'],
-      [['oak', 'valley'], 'DEM-VALLEY'],
-      [['eastport', 'port', 'civic'], 'DEM-PORT'],
-      [['pine', 'ridge'], 'DEM-RIDGE'],
-      [['southgate', 'clinic', 'south'], 'DEM-SOUTH'],
-    ];
-    for (const [keys, id] of keywords) {
-      if (keys.some((k) => text.includes(k))) {
-        return this.state.demandZones.find((z) => z.id === id);
-      }
-    }
-    return undefined;
-  }
-
-  private findMatchingNode(text: string): MapNode | undefined {
-    const zone = this.findMatchingDemandZone(text);
-    if (zone) return this.state.nodes.find((n) => n.id === zone.nodeId);
-    return this.state.nodes.find(
-      (n) =>
-        text.includes(n.name.toLowerCase()) ||
-        n.name
-          .toLowerCase()
-          .split(' ')
-          .some((w) => w.length > 3 && text.includes(w)),
-    );
-  }
-
-  private findMatchingCategory(text: string): SupplyCategory | undefined {
-    if (text.includes('med') || text.includes('trauma') || text.includes('kit')) return 'medical';
-    if (text.includes('water') || text.includes('h2o')) return 'water';
-    if (text.includes('food') || text.includes('ration') || text.includes('meal')) return 'rations';
-    if (text.includes('power') || text.includes('gen') || text.includes('fuel')) return 'power';
-    if (text.includes('shelter') || text.includes('tarp') || text.includes('blanket')) return 'shelter';
-    return undefined;
   }
 
   private touchAgent(id: AgentId, state: AgentProfile['state'], action: string): void {

@@ -23,8 +23,11 @@ describe('AEGIS-SWARM Express API', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it('serves health, state, controls, scenarios, hazards, orders, and ops commands', async () => {
-    const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
+  it('serves health, state, controls, scenarios, hazards, edges, orders, and ops commands', async () => {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(healthRes.headers.get('x-frame-options')).toBe('DENY');
+    const health = await healthRes.json();
     expect(health.ok).toBe(true);
 
     const state = await fetch(`${baseUrl}/api/state`).then((r) => r.json());
@@ -52,6 +55,16 @@ describe('AEGIS-SWARM Express API', () => {
     const hazData = await hazRes.json();
     expect(hazData.hazard.type).toBe('STORM_CELL');
 
+    const delRes = await fetch(`${baseUrl}/api/hazards/${hazData.hazard.id}`, {
+      method: 'DELETE',
+    });
+    expect(delRes.status).toBe(200);
+
+    const edgeRes = await fetch(`${baseUrl}/api/edges/E-03/toggle`, { method: 'POST' });
+    expect(edgeRes.status).toBe(200);
+    const edgeData = await edgeRes.json();
+    expect(edgeData.edge.manualBlocked).toBe(true);
+
     const ordRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -65,5 +78,50 @@ describe('AEGIS-SWARM Express API', () => {
       body: JSON.stringify({ command: 'sitrep' }),
     }).then((r) => r.json());
     expect(cmdData.reply).toContain('SITREP');
+  });
+
+  it('rejects malformed, out-of-range, and unknown inputs with strict 400/404 status codes', async () => {
+    const badCtrl = await fetch(`${baseUrl}/api/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'invalid_action' }),
+    });
+    expect(badCtrl.status).toBe(400);
+
+    const protoScenario = await fetch(`${baseUrl}/api/scenarios/toString`, { method: 'POST' });
+    expect(protoScenario.status).toBe(404);
+
+    const badHazType = await fetch(`${baseUrl}/api/hazards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'METEOR', x: 100, y: 100 }),
+    });
+    expect(badHazType.status).toBe(400);
+
+    const badHazCoords = await fetch(`${baseUrl}/api/hazards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'FLOOD', x: 9999, y: -50 }),
+    });
+    expect(badHazCoords.status).toBe(400);
+
+    const missingHaz = await fetch(`${baseUrl}/api/hazards/HAZ-DOES-NOT-EXIST`, {
+      method: 'DELETE',
+    });
+    expect(missingHaz.status).toBe(404);
+
+    const badOrder = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ demandZoneId: 'DEM-HOSP', category: 'uranium' }),
+    });
+    expect(badOrder.status).toBe(400);
+
+    const longCmd = await fetch(`${baseUrl}/api/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'x'.repeat(501) }),
+    });
+    expect(longCmd.status).toBe(400);
   });
 });

@@ -1,0 +1,87 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { SwarmEngine } from '../src/server/swarmEngine.js';
+import { AuthGate } from '../src/client/components/AuthGate.js';
+import { TopBar } from '../src/client/components/TopBar.js';
+import { TacticalMap } from '../src/client/components/TacticalMap.js';
+import { SwarmPanel } from '../src/client/components/SwarmPanel.js';
+
+describe('UI Accessibility & Component Semantics', () => {
+  it('renders AuthGate with main landmark, alert role on error, and labeled controls', () => {
+    const html = renderToStaticMarkup(
+      <AuthGate
+        firebaseReady={true}
+        googleClientId={null}
+        authLoading={false}
+        authError="Session expired"
+        onGoogleCredential={async () => {}}
+        onGoogleLogin={async () => {}}
+        onEmailLogin={async () => {}}
+        onDemoLogin={() => {}}
+      />,
+    );
+
+    expect(html).toContain('<main');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('<h1');
+  });
+
+  it('renders TopBar, TacticalMap, and SwarmPanel with full ARIA landmarks, keyboard roles, and labels', () => {
+    const engine = new SwarmEngine('baseline_flood');
+    const state = engine.getState();
+    const noop = vi.fn();
+
+    const topBarHtml = renderToStaticMarkup(
+      <TopBar
+        state={state}
+        connected={true}
+        operator={{ mode: 'demo', name: 'Commander', email: null, photoUrl: null }}
+        onControl={noop}
+        onScenarioChange={noop}
+        onSignOut={noop}
+      />,
+    );
+    expect(topBarHtml).toContain('<header');
+    expect(topBarHtml).toContain('<h1');
+    expect(topBarHtml).toContain('for="scenario-select"');
+    expect(topBarHtml).toContain('aria-label="Advance simulation by 1 tick"');
+    expect(topBarHtml).toContain('aria-label="Sign out of operator session"');
+    expect(topBarHtml).toContain('aria-pressed="true"');
+
+    const mapHtml = renderToStaticMarkup(
+      <TacticalMap
+        state={state}
+        selected={{ kind: 'demand', id: 'DEM-HOSP' }}
+        onSelect={noop}
+        onSpawnHazard={noop}
+        onRemoveHazard={noop}
+        onToggleEdge={noop}
+        onQuickOrder={noop}
+      />,
+    );
+    expect(mapHtml).toContain('role="img"');
+    expect(mapHtml).toContain('role="button"');
+    expect(mapHtml).toContain('tabindex="0"');
+    expect(mapHtml).toContain('aria-label="Close entity inspector"');
+    expect(mapHtml).toContain('role="progressbar"');
+
+    const panelHtml = renderToStaticMarkup(
+      <SwarmPanel
+        state={state}
+        selected={null}
+        onSelect={noop}
+        onCreateOrder={noop}
+        onSendCommand={async () => 'SITREP'}
+        onRemoveHazard={noop}
+        onSpawnHazard={noop}
+      />,
+    );
+    expect(panelHtml).toContain('<aside');
+    expect(panelHtml).toContain('role="tablist"');
+    expect(panelHtml).toContain('role="tab"');
+    expect(panelHtml).toContain('aria-selected="true"');
+    expect(panelHtml).toContain('role="tabpanel"');
+    expect(panelHtml).toContain('aria-label="Send swarm command"');
+  });
+});

@@ -66,8 +66,9 @@ export function AuthGate({
   }, [googleClientId, onGoogleCredential]);
 
   return (
-    <div className="relative flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-[#060a12] p-4 text-slate-100">
+    <main className="relative flex min-h-screen w-screen items-center justify-center overflow-y-auto bg-[#060a12] p-4 text-slate-100">
       <div
+        aria-hidden="true"
         className="pointer-events-none absolute inset-0 opacity-20"
         style={{
           backgroundImage:
@@ -75,14 +76,21 @@ export function AuthGate({
         }}
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0b111e]/95 p-6 shadow-2xl backdrop-blur-xl">
-        {/* Brand Header */}
+      <section
+        aria-labelledby="auth-heading"
+        className="relative z-10 w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0b111e]/95 p-6 shadow-2xl backdrop-blur-xl"
+      >
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
+          <div
+            aria-hidden="true"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.25)]"
+          >
             <ShieldAlert className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-wider text-slate-100">AEGIS-SWARM</h1>
+            <h1 id="auth-heading" className="text-lg font-bold tracking-wider text-slate-100">
+              AEGIS-SWARM
+            </h1>
             <p className="text-xs text-slate-400">
               Emergency Logistics Command · Operator Sign-In
             </p>
@@ -90,20 +98,25 @@ export function AuthGate({
         </div>
 
         {authError && (
-          <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2.5 text-xs text-rose-200">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2.5 text-xs text-rose-200"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
             <span>{authError}</span>
           </div>
         )}
 
-        {/* Official Google Identity Services Button (Client ID) */}
         {googleClientId && (
           <div className="mb-3 flex flex-col items-center">
-            <div ref={gsiBtnRef} className="flex min-h-[42px] w-full justify-center overflow-hidden rounded-lg" />
+            <div
+              ref={gsiBtnRef}
+              className="flex min-h-[42px] w-full justify-center overflow-hidden rounded-lg"
+            />
           </div>
         )}
 
-        {/* Firebase Google Sign-In Fallback / Popup */}
         {(!googleClientId || !gsiReady || firebaseReady) && (
           <button
             type="button"
@@ -124,43 +137,59 @@ export function AuthGate({
           </button>
         )}
 
-        {/* Secondary Email/Password Firebase Login */}
         {firebaseReady && (
           <div className="mt-3">
             <button
               type="button"
+              aria-expanded={showEmailForm}
+              aria-controls="email-auth-form"
               onClick={() => setShowEmailForm((v) => !v)}
               className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/70 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
             >
-              <Mail className="h-3.5 w-3.5 text-cyan-400" />
+              <Mail className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
               {showEmailForm ? 'Hide Email Sign-In' : 'Sign in with Email & Password'}
             </button>
 
             {showEmailForm && (
               <form
+                id="email-auth-form"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void onEmailLogin(email, password, isRegister);
                 }}
                 className="mt-3 space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3"
               >
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operator@agency.gov"
-                  className="w-full rounded-lg border border-slate-700 bg-[#070b14] px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-500"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password (min 6 chars)"
-                  className="w-full rounded-lg border border-slate-700 bg-[#070b14] px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-500"
-                />
+                <div>
+                  <label htmlFor="auth-email" className="mb-1 block text-[11px] font-medium text-slate-300">
+                    Operator Email
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="operator@agency.gov"
+                    className="w-full rounded-lg border border-slate-700 bg-[#070b14] px-3 py-1.5 text-xs text-slate-100 placeholder-slate-400 focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-password" className="mb-1 block text-[11px] font-medium text-slate-300">
+                    Password
+                  </label>
+                  <input
+                    id="auth-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={isRegister ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password (min 6 chars)"
+                    className="w-full rounded-lg border border-slate-700 bg-[#070b14] px-3 py-1.5 text-xs text-slate-100 placeholder-slate-400 focus:border-cyan-500"
+                  />
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
@@ -174,7 +203,7 @@ export function AuthGate({
                     disabled={authLoading}
                     className="flex items-center gap-1 rounded-lg bg-cyan-500/25 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/40 disabled:opacity-50"
                   >
-                    <Lock className="h-3 w-3" />
+                    <Lock className="h-3 w-3" aria-hidden="true" />
                     {isRegister ? 'Register' : 'Sign In'}
                   </button>
                 </div>
@@ -183,7 +212,6 @@ export function AuthGate({
           </div>
         )}
 
-        {/* Direct Operator Access without login requirement */}
         <div className="mt-4 border-t border-slate-800/80 pt-3">
           <button
             type="button"
@@ -193,8 +221,8 @@ export function AuthGate({
             Continue in Local Operator Demo Mode
           </button>
         </div>
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }
 

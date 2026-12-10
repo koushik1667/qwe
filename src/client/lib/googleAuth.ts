@@ -77,21 +77,32 @@ export function decodeGoogleCredential(idToken: string): GoogleOAuthSession | nu
     if (parts.length !== 3) return null;
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
-    const json = atob(base64 + pad);
+    const binary = atob(base64 + pad);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
     const payload = JSON.parse(json) as {
-      sub?: string;
-      name?: string;
-      email?: string;
-      picture?: string;
-      exp?: number;
+      sub?: unknown;
+      name?: unknown;
+      email?: unknown;
+      picture?: unknown;
+      exp?: unknown;
     };
-    if (!payload.sub || !payload.exp) return null;
+    if (typeof payload.sub !== 'string' || !payload.sub) return null;
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null;
+    if (payload.exp <= Math.floor(Date.now() / 1000)) return null;
+
+    const email = typeof payload.email === 'string' ? payload.email : null;
+    const name = typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name
+      : email || 'Google Operator';
+    const picture = typeof payload.picture === 'string' ? payload.picture : null;
+
     return {
       idToken,
       uid: payload.sub,
-      name: payload.name || payload.email || 'Google Operator',
-      email: payload.email ?? null,
-      picture: payload.picture ?? null,
+      name,
+      email,
+      picture,
       exp: payload.exp,
     };
   } catch {

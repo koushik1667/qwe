@@ -1,5 +1,13 @@
 export type SupplyCategory = 'medical' | 'water' | 'rations' | 'power' | 'shelter';
 
+export const SUPPLY_CATEGORIES: readonly SupplyCategory[] = [
+  'medical',
+  'water',
+  'rations',
+  'power',
+  'shelter',
+] as const;
+
 export type InventoryMap = Record<SupplyCategory, number>;
 
 export type TerrainType = 'highway' | 'arterial' | 'bridge' | 'mountain_pass' | 'air_corridor';
@@ -19,7 +27,16 @@ export type VehicleStatus =
 
 export type PriorityLevel = 'CRITICAL' | 'HIGH' | 'MODERATE';
 
+export const PRIORITY_LEVELS: readonly PriorityLevel[] = ['CRITICAL', 'HIGH', 'MODERATE'] as const;
+
 export type HazardType = 'FLOOD' | 'STORM_CELL' | 'LANDSLIDE' | 'BRIDGE_FAILURE';
+
+export const HAZARD_TYPES: readonly HazardType[] = [
+  'FLOOD',
+  'STORM_CELL',
+  'LANDSLIDE',
+  'BRIDGE_FAILURE',
+] as const;
 
 export type AgentId =
   | 'WeatherSentinel'

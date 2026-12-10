@@ -1,41 +1,29 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CloudLightning,
-  Droplets,
   Eye,
   EyeOff,
-  Lock,
   Mountain,
   MousePointer,
   Plane,
-  PlusCircle,
-  ShieldCheck,
-  Truck,
-  Unlock,
-  Warehouse,
   Waves,
-  X,
 } from 'lucide-react';
-import { COASTLINE_POLY_SVG, MAP_HEIGHT, MAP_WIDTH, RIVER_PATH_SVG } from '@shared/mapData.js';
+import {
+  COASTLINE_POLY_SVG,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  RIVER_PATH_SVG,
+  SCENARIOS,
+} from '@shared/mapData.js';
 import type {
-  DemandZone,
   HazardType,
-  MapEdge,
   SimulationState,
-  SupplierHub,
   SupplyCategory,
-  Vehicle,
-  WeatherHazard,
 } from '@shared/types.js';
-import { SUPPLY_META } from '@shared/types.js';
+import { EntityInspector, type SelectedEntity } from './EntityInspector.js';
 
-export type SelectedEntity =
-  | { kind: 'vehicle'; id: string }
-  | { kind: 'supplier'; id: string }
-  | { kind: 'demand'; id: string }
-  | { kind: 'edge'; id: string }
-  | { kind: 'hazard'; id: string }
-  | null;
+export type { SelectedEntity };
 
 interface TacticalMapProps {
   state: SimulationState;
@@ -45,6 +33,14 @@ interface TacticalMapProps {
   onRemoveHazard: (id: string) => void;
   onToggleEdge: (id: string) => void;
   onQuickOrder: (demandZoneId: string, category: SupplyCategory) => void;
+}
+
+function handleEntityKeyDown(e: React.KeyboardEvent, action: () => void) {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    e.stopPropagation();
+    action();
+  }
 }
 
 export function TacticalMap({
@@ -71,18 +67,23 @@ export function TacticalMap({
     [state.demandZones],
   );
 
+  const isolatedZones = useMemo(
+    () => state.demandZones.filter((z) => z.isolated),
+    [state.demandZones],
+  );
+
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (mapMode === 'inspect') return;
     const svg = svgRef.current;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
     const x = ((e.clientX - rect.left) / rect.width) * MAP_WIDTH;
     const y = ((e.clientY - rect.top) / rect.height) * MAP_HEIGHT;
     onSpawnHazard(mapMode, Math.round(x), Math.round(y));
     setMapMode('inspect');
   };
 
-  // Highlighted route edges for active vehicles (or selected vehicle)
   const activeRouteSegments = useMemo(() => {
     const segs: Array<{
       key: string;
@@ -92,7 +93,6 @@ export function TacticalMap({
       y2: number;
       color: string;
       isSelected: boolean;
-      isAir: boolean;
     }> = [];
 
     for (const veh of state.vehicles) {
@@ -125,50 +125,51 @@ export function TacticalMap({
           y2: to.y,
           color,
           isSelected,
-          isAir: veh.capability === 'air',
         });
       }
     }
     return segs;
   }, [state.vehicles, selected, nodeMap]);
 
+  const scenario = SCENARIOS[state.scenarioId];
+
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#060a11]">
       {/* Map Overlay Toolbar */}
       <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0a101b]/90 px-3 py-2 backdrop-blur">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label="Map interaction mode" className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Map Mode:
           </span>
           <ToolBtn
             active={mapMode === 'inspect'}
             onClick={() => setMapMode('inspect')}
-            icon={<MousePointer className="h-3.5 w-3.5" />}
+            icon={<MousePointer className="h-3.5 w-3.5" aria-hidden="true" />}
             label="Inspect"
           />
           <ToolBtn
             active={mapMode === 'FLOOD'}
             onClick={() => setMapMode(mapMode === 'FLOOD' ? 'inspect' : 'FLOOD')}
-            icon={<Waves className="h-3.5 w-3.5 text-sky-400" />}
+            icon={<Waves className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />}
             label="+ Flood"
             danger
           />
           <ToolBtn
             active={mapMode === 'STORM_CELL'}
             onClick={() => setMapMode(mapMode === 'STORM_CELL' ? 'inspect' : 'STORM_CELL')}
-            icon={<CloudLightning className="h-3.5 w-3.5 text-purple-400" />}
+            icon={<CloudLightning className="h-3.5 w-3.5 text-purple-400" aria-hidden="true" />}
             label="+ Storm"
             danger
           />
           <ToolBtn
             active={mapMode === 'LANDSLIDE'}
             onClick={() => setMapMode(mapMode === 'LANDSLIDE' ? 'inspect' : 'LANDSLIDE')}
-            icon={<Mountain className="h-3.5 w-3.5 text-amber-400" />}
+            icon={<Mountain className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />}
             label="+ Landslide"
             danger
           />
           {mapMode !== 'inspect' && (
-            <span className="ml-2 rounded bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-200">
+            <span role="status" className="ml-2 rounded bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-200">
               Click anywhere on map to deploy {mapMode.replace('_', ' ')}
             </span>
           )}
@@ -177,6 +178,7 @@ export function TacticalMap({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            aria-pressed={showAirCorridors}
             onClick={() => setShowAirCorridors((v) => !v)}
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
               showAirCorridors
@@ -184,11 +186,12 @@ export function TacticalMap({
                 : 'border-slate-800 bg-slate-900 text-slate-400'
             }`}
           >
-            <Plane className="h-3 w-3" />
+            <Plane className="h-3 w-3" aria-hidden="true" />
             Air Lanes
           </button>
           <button
             type="button"
+            aria-pressed={showLabels}
             onClick={() => setShowLabels((v) => !v)}
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
               showLabels
@@ -196,16 +199,38 @@ export function TacticalMap({
                 : 'border-slate-800 bg-slate-900 text-slate-400'
             }`}
           >
-            {showLabels ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            {showLabels ? (
+              <Eye className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <EyeOff className="h-3 w-3" aria-hidden="true" />
+            )}
             Labels
           </button>
         </div>
+      </div>
+
+      {/* Scenario Briefing & Isolation Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 bg-[#080e19] px-3 py-1.5 text-[11px]">
+        <p className="text-slate-300">
+          <strong className="text-cyan-300">{scenario.name}:</strong> {scenario.description}
+        </p>
+        {isolatedZones.length > 0 && (
+          <span
+            role="status"
+            className="flex items-center gap-1 rounded border border-rose-500/50 bg-rose-950/50 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-200"
+          >
+            <AlertTriangle className="h-3 w-3 text-rose-400" aria-hidden="true" />
+            {isolatedZones.length} ISOLATED ZONE(S): {isolatedZones.map((z) => z.name).join(', ')}
+          </span>
+        )}
       </div>
 
       {/* Main SVG Tactical Theater */}
       <div className="relative flex-1 overflow-hidden p-2">
         <svg
           ref={svgRef}
+          role="img"
+          aria-label={`Tactical disaster map for ${scenario.name}. ${state.hazards.length} active hazards, ${state.metrics.ordersActive} active convoys, ${state.metrics.blockedCorridors} closed corridors.`}
           viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
           onClick={handleSvgClick}
           className={`h-full w-full rounded-xl border border-slate-800/80 bg-[#080e19] shadow-inner ${
@@ -213,6 +238,11 @@ export function TacticalMap({
           }`}
           preserveAspectRatio="xMidYMid meet"
         >
+          <title>AEGIS-SWARM Tactical Logistics Theater</title>
+          <desc>
+            Interactive disaster map displaying supplier depots, emergency demand zones, road and air
+            corridors, weather hazards, and autonomous supply vehicles.
+          </desc>
           <defs>
             <pattern id="tacGrid" width="50" height="50" patternUnits="userSpaceOnUse">
               <path d="M 50 0 L 0 0 0 50" fill="none" stroke="#131f33" strokeWidth="0.8" />
@@ -234,16 +264,13 @@ export function TacticalMap({
             </radialGradient>
           </defs>
 
-          {/* Background grid */}
           <rect width={MAP_WIDTH} height={MAP_HEIGHT} fill="url(#tacGrid)" />
 
-          {/* Coastal ocean region */}
           <path d={COASTLINE_POLY_SVG} fill="#0a192f" stroke="#1e3a5f" strokeWidth="1.5" />
-          <text x="935" y="55" fill="#38bdf8" fillOpacity="0.28" fontSize="11" fontWeight="700" letterSpacing="2">
+          <text x="935" y="55" fill="#7dd3fc" fillOpacity="0.55" fontSize="11" fontWeight="700" letterSpacing="2">
             EAST BAY
           </text>
 
-          {/* River channel */}
           <path
             d={RIVER_PATH_SVG}
             fill="none"
@@ -260,7 +287,7 @@ export function TacticalMap({
             strokeLinecap="round"
             opacity="0.45"
           />
-          <text x="55" y="242" fill="#38bdf8" fillOpacity="0.35" fontSize="10" fontWeight="600" letterSpacing="2">
+          <text x="55" y="242" fill="#7dd3fc" fillOpacity="0.65" fontSize="10" fontWeight="600" letterSpacing="2">
             CASCADIA RIVER CORRIDOR
           </text>
 
@@ -279,17 +306,26 @@ export function TacticalMap({
                   ? '#fb923c'
                   : '#38bdf8';
             const isSel = selected?.kind === 'hazard' && selected.id === h.id;
+            const selectHazard = () => {
+              if (mapMode === 'inspect') onSelect({ kind: 'hazard', id: h.id });
+            };
 
             return (
               <g
                 key={h.id}
+                role="button"
+                tabIndex={mapMode === 'inspect' ? 0 : -1}
+                aria-label={`Hazard ${h.name}, ${h.type.replace('_', ' ')}, severity ${Math.round(h.severity * 100)}%`}
+                aria-pressed={isSel}
                 onClick={(e) => {
                   if (mapMode !== 'inspect') return;
                   e.stopPropagation();
-                  onSelect({ kind: 'hazard', id: h.id });
+                  selectHazard();
                 }}
+                onKeyDown={(e) => handleEntityKeyDown(e, selectHazard)}
                 className="cursor-pointer"
               >
+                <title>{`${h.name} (${Math.round(h.severity * 100)}% severity)`}</title>
                 <circle
                   cx={h.x}
                   cy={h.y}
@@ -318,18 +354,12 @@ export function TacticalMap({
                       height="16"
                       rx="4"
                       fill="#090d16"
-                      fillOpacity="0.82"
+                      fillOpacity="0.88"
                       stroke={strokeCol}
-                      strokeOpacity="0.5"
+                      strokeOpacity="0.55"
                       strokeWidth="0.8"
                     />
-                    <text
-                      textAnchor="middle"
-                      y="2.5"
-                      fill={strokeCol}
-                      fontSize="9"
-                      fontWeight="700"
-                    >
+                    <text textAnchor="middle" y="2.5" fill={strokeCol} fontSize="9" fontWeight="700">
                       {h.type.replace('_', ' ')} ({Math.round(h.severity * 100)}%)
                     </text>
                   </g>
@@ -371,26 +401,27 @@ export function TacticalMap({
 
             const midX = (from.x + to.x) / 2;
             const midY = (from.y + to.y) / 2;
+            const selectEdge = () => {
+              if (mapMode === 'inspect') onSelect({ kind: 'edge', id: edge.id });
+            };
 
             return (
               <g
                 key={edge.id}
+                role="button"
+                tabIndex={mapMode === 'inspect' ? 0 : -1}
+                aria-label={`Corridor ${edge.name}, ${edge.terrain.replace('_', ' ')}, status ${edge.status}, risk ${edge.riskScore}`}
+                aria-pressed={isSel}
                 onClick={(e) => {
                   if (mapMode !== 'inspect') return;
                   e.stopPropagation();
-                  onSelect({ kind: 'edge', id: edge.id });
+                  selectEdge();
                 }}
+                onKeyDown={(e) => handleEntityKeyDown(e, selectEdge)}
                 className="cursor-pointer"
               >
-                {/* Invisible wider hit target */}
-                <line
-                  x1={from.x}
-                  y1={from.y}
-                  x2={to.x}
-                  y2={to.y}
-                  stroke="transparent"
-                  strokeWidth="12"
-                />
+                <title>{`${edge.name} (${edge.status} · Risk ${edge.riskScore}/100)`}</title>
+                <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="transparent" strokeWidth="12" />
                 <line
                   x1={from.x}
                   y1={from.y}
@@ -420,7 +451,7 @@ export function TacticalMap({
             );
           })}
 
-          {/* Active Safe Routes for In-Transit Convoys */}
+          {/* Active Safe Routes */}
           {activeRouteSegments.map((seg) => (
             <line
               key={seg.key}
@@ -442,15 +473,9 @@ export function TacticalMap({
             if (node.kind === 'junction') {
               return (
                 <g key={node.id} transform={`translate(${node.x}, ${node.y})`}>
-                  <circle r="4.2" fill="#1e293b" stroke="#64748b" strokeWidth="1.3" />
+                  <circle r="4.2" fill="#1e293b" stroke="#94a3b8" strokeWidth="1.3" />
                   {showLabels && (
-                    <text
-                      y="-8"
-                      textAnchor="middle"
-                      fill="#64748b"
-                      fontSize="8.5"
-                      fontWeight="500"
-                    >
+                    <text y="-8" textAnchor="middle" fill="#94a3b8" fontSize="8.5" fontWeight="500">
                       {node.name}
                     </text>
                   )}
@@ -461,25 +486,30 @@ export function TacticalMap({
             if (node.kind === 'supplier') {
               const sup = supplierByNode.get(node.id);
               const isSel = selected?.kind === 'supplier' && selected.id === sup?.id;
-              const totalStock = sup
-                ? Object.values(sup.inventory).reduce((a, b) => a + b, 0)
-                : 0;
-              const totalCap = sup
-                ? Object.values(sup.capacity).reduce((a, b) => a + b, 0)
-                : 1;
+              const totalStock = sup ? Object.values(sup.inventory).reduce((a, b) => a + b, 0) : 0;
+              const totalCap = sup ? Object.values(sup.capacity).reduce((a, b) => a + b, 0) : 1;
               const pct = Math.round((totalStock / totalCap) * 100);
+              const selectSupplier = () => {
+                if (mapMode === 'inspect' && sup) onSelect({ kind: 'supplier', id: sup.id });
+              };
 
               return (
                 <g
                   key={node.id}
+                  role="button"
+                  tabIndex={mapMode === 'inspect' && sup ? 0 : -1}
+                  aria-label={`Supplier depot ${node.name}, inventory ${pct}%`}
+                  aria-pressed={isSel}
                   transform={`translate(${node.x}, ${node.y})`}
                   onClick={(e) => {
                     if (mapMode !== 'inspect' || !sup) return;
                     e.stopPropagation();
-                    onSelect({ kind: 'supplier', id: sup.id });
+                    selectSupplier();
                   }}
+                  onKeyDown={(e) => handleEntityKeyDown(e, selectSupplier)}
                   className="cursor-pointer"
                 >
+                  <title>{`${node.name} (${pct}% stock)`}</title>
                   {isSel && <circle r="21" fill="none" stroke="#22d3ee" strokeWidth="2" />}
                   <polygon
                     points="0,-14 13,-7 13,7 0,14 -13,7 -13,-7"
@@ -499,7 +529,7 @@ export function TacticalMap({
                         height="16"
                         rx="4"
                         fill="#09111f"
-                        fillOpacity="0.9"
+                        fillOpacity="0.92"
                         stroke="#0891b2"
                         strokeOpacity="0.6"
                         strokeWidth="0.8"
@@ -513,7 +543,6 @@ export function TacticalMap({
               );
             }
 
-            // Demand Zone
             const dem = demandByNode.get(node.id);
             const isSel = selected?.kind === 'demand' && selected.id === dem?.id;
             const badgeColor =
@@ -532,17 +561,27 @@ export function TacticalMap({
                 )
               : 100;
 
+            const selectDemand = () => {
+              if (mapMode === 'inspect' && dem) onSelect({ kind: 'demand', id: dem.id });
+            };
+
             return (
               <g
                 key={node.id}
+                role="button"
+                tabIndex={mapMode === 'inspect' && dem ? 0 : -1}
+                aria-label={`Demand zone ${node.name}, priority ${dem?.priority ?? 'MODERATE'}, supply fill ${avgFill}%`}
+                aria-pressed={isSel}
                 transform={`translate(${node.x}, ${node.y})`}
                 onClick={(e) => {
                   if (mapMode !== 'inspect' || !dem) return;
                   e.stopPropagation();
-                  onSelect({ kind: 'demand', id: dem.id });
+                  selectDemand();
                 }}
+                onKeyDown={(e) => handleEntityKeyDown(e, selectDemand)}
                 className="cursor-pointer"
               >
+                <title>{`${node.name} (${dem?.priority ?? 'MODERATE'} · ${avgFill}% stocked)`}</title>
                 {dem?.priority === 'CRITICAL' && (
                   <circle
                     r="20"
@@ -603,17 +642,27 @@ export function TacticalMap({
                     ? '#2dd4bf'
                     : '#38bdf8';
 
+            const selectVehicle = () => {
+              if (mapMode === 'inspect') onSelect({ kind: 'vehicle', id: veh.id });
+            };
+
             return (
               <g
                 key={veh.id}
+                role="button"
+                tabIndex={mapMode === 'inspect' ? 0 : -1}
+                aria-label={`Vehicle ${veh.callsign}, ${veh.capability}, status ${veh.status.replace(/_/g, ' ')}`}
+                aria-pressed={isSel}
                 transform={`translate(${veh.x}, ${veh.y})`}
                 onClick={(e) => {
                   if (mapMode !== 'inspect') return;
                   e.stopPropagation();
-                  onSelect({ kind: 'vehicle', id: veh.id });
+                  selectVehicle();
                 }}
+                onKeyDown={(e) => handleEntityKeyDown(e, selectVehicle)}
                 className="cursor-pointer transition-transform duration-300"
               >
+                <title>{`${veh.callsign} (${veh.status.replace(/_/g, ' ')})`}</title>
                 {isSel && <circle r="17" fill="none" stroke="#ffffff" strokeWidth="2" />}
                 {isMoving && (
                   <circle r="13" fill={fill} fillOpacity="0.16" stroke={fill} strokeOpacity="0.45" />
@@ -635,7 +684,7 @@ export function TacticalMap({
                     height="13"
                     rx="3"
                     fill="#020617"
-                    fillOpacity="0.88"
+                    fillOpacity="0.9"
                     stroke={fill}
                     strokeOpacity="0.65"
                     strokeWidth="0.7"
@@ -649,8 +698,11 @@ export function TacticalMap({
           })}
         </svg>
 
-        {/* Map Legend (Top-Left floating pill) */}
-        <div className="pointer-events-none absolute left-4 top-4 hidden flex-wrap items-center gap-3 rounded-lg border border-slate-800/80 bg-[#090f1b]/88 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur sm:flex">
+        {/* Map Legend */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-4 top-4 hidden flex-wrap items-center gap-3 rounded-lg border border-slate-800/80 bg-[#090f1b]/90 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur sm:flex"
+        >
           <span className="flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-sm bg-cyan-400" /> Depot
           </span>
@@ -671,7 +723,6 @@ export function TacticalMap({
           </span>
         </div>
 
-        {/* Selected Entity Floating Inspector */}
         {selected && (
           <EntityInspector
             state={state}
@@ -703,6 +754,7 @@ function ToolBtn({
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
         active
@@ -715,208 +767,5 @@ function ToolBtn({
       {icon}
       {label}
     </button>
-  );
-}
-
-function EntityInspector({
-  state,
-  selected,
-  onClose,
-  onRemoveHazard,
-  onToggleEdge,
-  onQuickOrder,
-}: {
-  state: SimulationState;
-  selected: NonNullable<SelectedEntity>;
-  onClose: () => void;
-  onRemoveHazard: (id: string) => void;
-  onToggleEdge: (id: string) => void;
-  onQuickOrder: (demandZoneId: string, category: SupplyCategory) => void;
-}) {
-  let content: React.ReactNode = null;
-
-  if (selected.kind === 'vehicle') {
-    const v: Vehicle | undefined = state.vehicles.find((x) => x.id === selected.id);
-    if (v) {
-      content = (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Truck className="h-4 w-4 text-cyan-400" />
-              <span className="font-semibold text-slate-100">{v.callsign}</span>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
-                {v.capability}
-              </span>
-            </div>
-            <span className="font-mono text-[11px] text-amber-300">{v.status}</span>
-          </div>
-          <p className="text-[11px] text-slate-400">{v.typeLabel} · Max {v.capacity} units · {v.speedKmh} km/h</p>
-          <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-900/80 p-2 font-mono text-[11px]">
-            <div>
-              <div className="text-[9px] text-slate-400">CARGO</div>
-              <div className="text-slate-100">{v.cargoUnits} u</div>
-            </div>
-            <div>
-              <div className="text-[9px] text-slate-400">ETA</div>
-              <div className="text-cyan-300">{v.etaMinutes}m</div>
-            </div>
-            <div>
-              <div className="text-[9px] text-slate-400">REROUTES</div>
-              <div className="text-amber-300">{v.rerouteCount}</div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-  } else if (selected.kind === 'supplier') {
-    const s: SupplierHub | undefined = state.suppliers.find((x) => x.id === selected.id);
-    if (s) {
-      content = (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Warehouse className="h-4 w-4 text-cyan-400" />
-              <span className="font-semibold text-slate-100">{s.name}</span>
-            </div>
-            <span className="font-mono text-[11px] text-slate-300">Flood Risk {s.floodRisk}%</span>
-          </div>
-          <div className="space-y-1">
-            {(Object.keys(SUPPLY_META) as SupplyCategory[]).map((cat) => (
-              <div key={cat} className="flex items-center gap-2 text-[11px]">
-                <span className="w-20 text-slate-400">{SUPPLY_META[cat].short}</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.min(100, (s.inventory[cat] / s.capacity[cat]) * 100)}%`,
-                      backgroundColor: SUPPLY_META[cat].color,
-                    }}
-                  />
-                </div>
-                <span className="w-12 text-right font-mono text-slate-200">{Math.round(s.inventory[cat])}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      );
-    }
-  } else if (selected.kind === 'demand') {
-    const d: DemandZone | undefined = state.demandZones.find((x) => x.id === selected.id);
-    if (d) {
-      content = (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-100">{d.name}</span>
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                d.priority === 'CRITICAL'
-                  ? 'bg-rose-500/20 text-rose-300'
-                  : 'bg-amber-500/20 text-amber-300'
-              }`}
-            >
-              {d.priority}
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            Population: {d.population.toLocaleString()} · {d.isolated ? 'ISOLATED' : 'Reachable'}
-          </p>
-          <div className="space-y-1">
-            {(Object.keys(SUPPLY_META) as SupplyCategory[]).map((cat) => (
-              <div key={cat} className="flex items-center gap-2 text-[11px]">
-                <span className="w-12 text-slate-400">{SUPPLY_META[cat].short}</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.min(100, (d.stock[cat] / d.targetStock[cat]) * 100)}%`,
-                      backgroundColor: SUPPLY_META[cat].color,
-                    }}
-                  />
-                </div>
-                <span className="w-14 text-right font-mono text-slate-200">
-                  {Math.round(d.stock[cat])}/{d.targetStock[cat]}
-                </span>
-                <button
-                  type="button"
-                  title={`Dispatch ${SUPPLY_META[cat].label}`}
-                  onClick={() => onQuickOrder(d.id, cat)}
-                  className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/35"
-                >
-                  <PlusCircle className="inline h-3 w-3" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      );
-    }
-  } else if (selected.kind === 'edge') {
-    const e: MapEdge | undefined = state.edges.find((x) => x.id === selected.id);
-    if (e) {
-      content = (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-100">{e.name}</span>
-            <span className="font-mono text-[11px] text-amber-300">{e.status}</span>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            {e.terrain.replace('_', ' ')} · {e.distanceKm} km · Risk {e.riskScore}/100
-          </p>
-          <button
-            type="button"
-            onClick={() => onToggleEdge(e.id)}
-            className={`flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
-              e.manualBlocked
-                ? 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                : 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
-            }`}
-          >
-            {e.manualBlocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-            {e.manualBlocked ? 'Reopen Corridor' : 'Close Corridor & Force Reroute'}
-          </button>
-        </div>
-      );
-    }
-  } else if (selected.kind === 'hazard') {
-    const h: WeatherHazard | undefined = state.hazards.find((x) => x.id === selected.id);
-    if (h) {
-      content = (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Droplets className="h-4 w-4 text-sky-400" />
-              <span className="font-semibold text-slate-100">{h.name}</span>
-            </div>
-            <span className="font-mono text-[11px] text-rose-300">{Math.round(h.severity * 100)}%</span>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            Wind {h.windKnots} kt · Rain {h.rainfallMmHr} mm/hr · {h.affectedEdgeIds.length} corridors affected
-          </p>
-          <button
-            type="button"
-            onClick={() => onRemoveHazard(h.id)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Clear Hazard Zone
-          </button>
-        </div>
-      );
-    }
-  }
-
-  if (!content) return null;
-
-  return (
-    <div className="absolute bottom-4 left-4 z-20 w-80 rounded-xl border border-slate-700/80 bg-[#0b1220]/95 p-3 shadow-2xl backdrop-blur-md">
-      <button
-        type="button"
-        onClick={onClose}
-        className="absolute right-2.5 top-2.5 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-      {content}
-    </div>
   );
 }

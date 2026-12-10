@@ -37,6 +37,75 @@ export function pointToSegmentDistance(
   return Math.hypot(px - projX, py - projY);
 }
 
+function classifyGroundHazardStatus(
+  hazard: WeatherHazard,
+  edge: MapEdge,
+  effectiveSev: number,
+  current: EdgeStatus,
+): EdgeStatus {
+  if (hazard.type === 'LANDSLIDE' || hazard.type === 'BRIDGE_FAILURE') {
+    if (effectiveSev >= 0.52) return 'BLOCKED';
+    return current === 'OPEN' ? 'CONGESTED' : current;
+  }
+  if (hazard.type === 'FLOOD') {
+    if (edge.terrain === 'bridge' && effectiveSev >= 0.55) return 'FLOODED';
+    if (effectiveSev >= 0.62) return current !== 'BLOCKED' ? 'FLOODED' : current;
+    return current === 'OPEN' ? 'CONGESTED' : current;
+  }
+  if (hazard.type === 'STORM_CELL') {
+    if (effectiveSev >= 0.85 && edge.terrain === 'bridge') {
+      return current !== 'BLOCKED' ? 'FLOODED' : current;
+    }
+    return current === 'OPEN' ? 'CONGESTED' : current;
+  }
+  return current;
+}
+
+function evaluateSingleEdgeHazards(
+  edge: MapEdge,
+  fromNode: MapNode,
+  toNode: MapNode,
+  hazards: WeatherHazard[],
+): { status: EdgeStatus; maxSeverity: number; hitHazards: string[] } {
+  if (edge.manualBlocked) {
+    return { status: 'BLOCKED', maxSeverity: 1, hitHazards: [] };
+  }
+
+  let maxSeverity = 0;
+  let worstStatus: EdgeStatus = 'OPEN';
+  const hitHazards: string[] = [];
+
+  for (const h of hazards) {
+    if (!h.active) continue;
+    const dist = pointToSegmentDistance(h.x, h.y, fromNode.x, fromNode.y, toNode.x, toNode.y);
+    if (dist > h.radius) continue;
+
+    if (edge.terrain === 'air_corridor') {
+      if (h.type === 'STORM_CELL' && (h.windKnots >= 44 || h.severity >= 0.78)) {
+        hitHazards.push(h.id);
+        h.affectedEdgeIds.push(edge.id);
+        maxSeverity = Math.max(maxSeverity, h.severity);
+        worstStatus = 'BLOCKED';
+      } else if (h.type === 'STORM_CELL' && h.windKnots >= 30) {
+        hitHazards.push(h.id);
+        h.affectedEdgeIds.push(edge.id);
+        maxSeverity = Math.max(maxSeverity, h.severity * 0.6);
+        if (worstStatus === 'OPEN') worstStatus = 'CONGESTED';
+      }
+      continue;
+    }
+
+    hitHazards.push(h.id);
+    h.affectedEdgeIds.push(edge.id);
+    const overlapFactor = 1 - Math.min(1, dist / Math.max(1, h.radius));
+    const effectiveSev = Math.min(1, h.severity * (0.75 + 0.35 * overlapFactor));
+    maxSeverity = Math.max(maxSeverity, effectiveSev);
+    worstStatus = classifyGroundHazardStatus(h, edge, effectiveSev, worstStatus);
+  }
+
+  return { status: worstStatus, maxSeverity, hitHazards };
+}
+
 /**
  * Evaluates all edges against active weather/disaster hazards, updating
  * each edge's status, riskScore, and affected hazardIds.
@@ -60,77 +129,16 @@ export function evaluateNetworkHazards(
     const toNode = nodeMap.get(edge.to);
     if (!fromNode || !toNode) continue;
 
-    let maxSeverity = 0;
-    let worstStatus: EdgeStatus = 'OPEN';
-    const hitHazards: string[] = [];
-
-    if (edge.manualBlocked) {
-      worstStatus = 'BLOCKED';
-      maxSeverity = 1;
-    } else {
-      for (const h of hazards) {
-        if (!h.active) continue;
-        const dist = pointToSegmentDistance(
-          h.x,
-          h.y,
-          fromNode.x,
-          fromNode.y,
-          toNode.x,
-          toNode.y,
-        );
-
-        if (dist <= h.radius) {
-          // Air corridors only suffer from high-wind storm cells
-          if (edge.terrain === 'air_corridor') {
-            if (h.type === 'STORM_CELL' && (h.windKnots >= 44 || h.severity >= 0.78)) {
-              hitHazards.push(h.id);
-              h.affectedEdgeIds.push(edge.id);
-              maxSeverity = Math.max(maxSeverity, h.severity);
-              worstStatus = 'BLOCKED';
-            } else if (h.type === 'STORM_CELL' && h.windKnots >= 30) {
-              hitHazards.push(h.id);
-              h.affectedEdgeIds.push(edge.id);
-              maxSeverity = Math.max(maxSeverity, h.severity * 0.6);
-              if (worstStatus === 'OPEN') worstStatus = 'CONGESTED';
-            }
-            continue;
-          }
-
-          // Ground roads, bridges, mountain passes
-          hitHazards.push(h.id);
-          h.affectedEdgeIds.push(edge.id);
-          const overlapFactor = 1 - Math.min(1, dist / Math.max(1, h.radius));
-          const effectiveSev = Math.min(1, h.severity * (0.75 + 0.35 * overlapFactor));
-          maxSeverity = Math.max(maxSeverity, effectiveSev);
-
-          if (h.type === 'LANDSLIDE' || h.type === 'BRIDGE_FAILURE') {
-            if (effectiveSev >= 0.52) {
-              worstStatus = 'BLOCKED';
-            } else if (worstStatus === 'OPEN') {
-              worstStatus = 'CONGESTED';
-            }
-          } else if (h.type === 'FLOOD') {
-            if (edge.terrain === 'bridge' && effectiveSev >= 0.55) {
-              worstStatus = 'FLOODED';
-            } else if (effectiveSev >= 0.62) {
-              if (worstStatus !== 'BLOCKED') worstStatus = 'FLOODED';
-            } else if (worstStatus === 'OPEN') {
-              worstStatus = 'CONGESTED';
-            }
-          } else if (h.type === 'STORM_CELL') {
-            if (effectiveSev >= 0.85 && edge.terrain === 'bridge') {
-              if (worstStatus !== 'BLOCKED') worstStatus = 'FLOODED';
-            } else if (worstStatus === 'OPEN') {
-              worstStatus = 'CONGESTED';
-            }
-          }
-        }
-      }
-    }
+    const { status, maxSeverity, hitHazards } = evaluateSingleEdgeHazards(
+      edge,
+      fromNode,
+      toNode,
+      hazards,
+    );
 
     const baseRisk = edge.terrain === 'bridge' ? 14 : edge.terrain === 'mountain_pass' ? 10 : 5;
     edge.hazardIds = hitHazards;
-    edge.status = worstStatus;
+    edge.status = status;
     edge.riskScore = Math.min(100, Math.round(baseRisk + maxSeverity * 88));
 
     const wasPassable = prevStatus === 'OPEN' || prevStatus === 'CONGESTED';
@@ -143,6 +151,45 @@ export function evaluateNetworkHazards(
   }
 
   return { newlyBlockedEdgeIds, clearedEdgeIds };
+}
+
+/**
+ * Computes the set of node IDs reachable from any operational supplier hub
+ * using at least one available transport capability (road, amphibious, or air).
+ */
+export function computeReachableNodeIds(
+  supplierNodeIds: string[],
+  edges: MapEdge[],
+): Set<string> {
+  const capabilities: VehicleCapability[] = ['road', 'amphibious', 'air'];
+  const reachable = new Set<string>();
+
+  for (const cap of capabilities) {
+    const adj = new Map<string, string[]>();
+    for (const edge of edges) {
+      if (!isEdgeTraversable(edge, cap)) continue;
+      if (!adj.has(edge.from)) adj.set(edge.from, []);
+      if (!adj.has(edge.to)) adj.set(edge.to, []);
+      adj.get(edge.from)!.push(edge.to);
+      adj.get(edge.to)!.push(edge.from);
+    }
+
+    const visited = new Set<string>(supplierNodeIds);
+    const queue = [...supplierNodeIds];
+    let head = 0;
+    while (head < queue.length) {
+      const curr = queue[head++];
+      reachable.add(curr);
+      for (const next of adj.get(curr) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  }
+
+  return reachable;
 }
 
 export function isEdgeTraversable(edge: MapEdge, capability: VehicleCapability): boolean {

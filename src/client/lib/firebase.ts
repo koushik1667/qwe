@@ -48,16 +48,25 @@ export function getStoredFirebaseConfig(): FirebaseClientConfig | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<FirebaseClientConfig>;
-    if (!parsed.apiKey || !parsed.authDomain || !parsed.projectId || !parsed.appId) {
+    const parsed = JSON.parse(raw) as Partial<Record<keyof FirebaseClientConfig, unknown>>;
+    if (
+      typeof parsed.apiKey !== 'string' ||
+      !parsed.apiKey ||
+      typeof parsed.authDomain !== 'string' ||
+      !parsed.authDomain ||
+      typeof parsed.projectId !== 'string' ||
+      !parsed.projectId ||
+      typeof parsed.appId !== 'string' ||
+      !parsed.appId
+    ) {
       return null;
     }
     return {
       apiKey: parsed.apiKey,
       authDomain: parsed.authDomain,
       projectId: parsed.projectId,
-      storageBucket: parsed.storageBucket ?? '',
-      messagingSenderId: parsed.messagingSenderId ?? '',
+      storageBucket: typeof parsed.storageBucket === 'string' ? parsed.storageBucket : '',
+      messagingSenderId: typeof parsed.messagingSenderId === 'string' ? parsed.messagingSenderId : '',
       appId: parsed.appId,
     };
   } catch {
