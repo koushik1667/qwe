@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import type {
   HazardType,
@@ -7,6 +7,7 @@ import type {
   SimulationState,
   SupplyCategory,
 } from '@shared/types.js';
+import { SwarmEngine } from '../server/swarmEngine.js';
 import {
   type FirebaseClientConfig,
   formatFirebaseAuthError,
@@ -39,6 +40,14 @@ interface AuthServerConfigResponse {
   clientConfig: FirebaseClientConfig | null;
 }
 
+function isJsonResponse(res: Response): boolean {
+  return res.ok && (res.headers.get('content-type')?.includes('application/json') ?? false);
+}
+
+function cloneState(s: SimulationState): SimulationState {
+  return JSON.parse(JSON.stringify(s)) as SimulationState;
+}
+
 export default function App() {
   const [firebaseConfig, setFirebaseConfig] = useState<FirebaseClientConfig | null>(() => {
     return getEnvFirebaseConfig() ?? getStoredFirebaseConfig();
@@ -56,12 +65,21 @@ export default function App() {
   const [state, setState] = useState<SimulationState | null>(null);
   const [connected, setConnected] = useState(false);
   const [selected, setSelected] = useState<SelectedEntity>(null);
+  const [localMode, setLocalMode] = useState(false);
+  const localEngineRef = useRef<SwarmEngine | null>(null);
+
+  const syncLocalEngine = useCallback(() => {
+    if (localEngineRef.current) {
+      setState(cloneState(localEngineRef.current.getState()));
+    }
+  }, []);
 
   // Fetch server-side auth config if client .env wasn't set
   useEffect(() => {
     fetch('/api/auth/config')
-      .then((r) => r.json())
-      .then((data: AuthServerConfigResponse) => {
+      .then((r) => (isJsonResponse(r) ? r.json() : null))
+      .then((data: AuthServerConfigResponse | null) => {
+        if (!data) return;
         if (!firebaseConfig && data.clientConfig) {
           setFirebaseConfig(data.clientConfig);
         }
@@ -140,42 +158,82 @@ export default function App() {
     [firebaseUser, firebaseConfig, googleOAuth, demoOperator],
   );
 
-  // Connect live simulation state & SSE stream once operator is authenticated
+  // Connect live simulation state & SSE stream (or fall back to in-browser SwarmEngine on static hosts like Vercel)
   useEffect(() => {
     if (!operator) return;
     let active = true;
+    let es: EventSource | null = null;
+
+    const activateLocalEngine = () => {
+      if (!active) return;
+      if (!localEngineRef.current) {
+        localEngineRef.current = new SwarmEngine('baseline_flood');
+      }
+      setLocalMode(true);
+      setConnected(true);
+      setState(cloneState(localEngineRef.current.getState()));
+    };
 
     authedFetch('/api/state')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: SimulationState | null) => {
-        if (active && data) setState(data);
-      })
-      .catch(() => {});
-
-    const es = new EventSource('/api/stream');
-    es.onopen = () => {
-      if (active) setConnected(true);
-    };
-    es.onmessage = (evt) => {
-      try {
-        const parsed = JSON.parse(evt.data) as SimulationState;
-        if (active) {
-          setState(parsed);
-          setConnected(true);
+      .then(async (r) => {
+        if (!isJsonResponse(r)) {
+          activateLocalEngine();
+          return;
         }
-      } catch {
-        // ignore keepalive parse errors
-      }
-    };
-    es.onerror = () => {
-      if (active) setConnected(false);
-    };
+        const data = (await r.json()) as SimulationState;
+        if (!active) return;
+        setLocalMode(false);
+        setState(data);
+
+        es = new EventSource('/api/stream');
+        es.onopen = () => {
+          if (active) setConnected(true);
+        };
+        es.onmessage = (evt) => {
+          try {
+            const parsed = JSON.parse(evt.data) as SimulationState;
+            if (active) {
+              setState(parsed);
+              setConnected(true);
+            }
+          } catch {
+            // ignore keepalive parse errors
+          }
+        };
+        es.onerror = () => {
+          if (active) setConnected(false);
+        };
+      })
+      .catch(() => {
+        activateLocalEngine();
+      });
 
     return () => {
       active = false;
-      es.close();
+      es?.close();
     };
   }, [operator, authedFetch]);
+
+  // Run browser simulation ticker when in static-host localMode
+  useEffect(() => {
+    if (!operator || !localMode) return;
+    let lastStepAt = Date.now();
+    const timer = setInterval(() => {
+      const engine = localEngineRef.current;
+      if (!engine) return;
+      const st = engine.getState();
+      if (!st.running) return;
+      const intervalMs = 1100 / st.speedMultiplier;
+      const now = Date.now();
+      if (now - lastStepAt >= intervalMs) {
+        lastStepAt = now;
+        engine.step();
+        syncLocalEngine();
+      }
+    }, 150);
+
+    return () => clearInterval(timer);
+  }, [operator, localMode, syncLocalEngine]);
 
   const handleGoogleCredential = useCallback(async (idToken: string) => {
     const decoded = decodeGoogleCredential(idToken);
@@ -249,62 +307,94 @@ export default function App() {
 
   const handleControl = useCallback(
     async (action: 'play' | 'pause' | 'step' | 'speed' | 'reset', speed?: 1 | 2 | 4) => {
+      if (localMode && localEngineRef.current) {
+        const engine = localEngineRef.current;
+        if (action === 'play') engine.setRunning(true);
+        else if (action === 'pause') engine.setRunning(false);
+        else if (action === 'step') engine.step();
+        else if (action === 'speed' && speed) engine.setSpeed(speed);
+        else if (action === 'reset') engine.loadScenario(engine.getState().scenarioId);
+        syncLocalEngine();
+        return;
+      }
       const res = await authedFetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, speed }),
       });
-      if (res.ok) setState(await res.json());
+      if (isJsonResponse(res)) setState(await res.json());
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleScenarioChange = useCallback(
     async (scenarioId: ScenarioPresetId) => {
+      if (localMode && localEngineRef.current) {
+        localEngineRef.current.loadScenario(scenarioId);
+        syncLocalEngine();
+        setSelected(null);
+        return;
+      }
       const res = await authedFetch(`/api/scenarios/${scenarioId}`, { method: 'POST' });
-      if (res.ok) {
+      if (isJsonResponse(res)) {
         setState(await res.json());
         setSelected(null);
       }
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleSpawnHazard = useCallback(
     async (type: HazardType, x: number, y: number) => {
+      if (localMode && localEngineRef.current) {
+        localEngineRef.current.addHazard({ type, x, y });
+        syncLocalEngine();
+        return;
+      }
       const res = await authedFetch('/api/hazards', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type, x, y }),
       });
-      if (res.ok) {
+      if (isJsonResponse(res)) {
         const data = await res.json();
         setState(data.state);
       }
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleRemoveHazard = useCallback(
     async (id: string) => {
+      if (localMode && localEngineRef.current) {
+        localEngineRef.current.removeHazard(id);
+        syncLocalEngine();
+        setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
+        return;
+      }
       const res = await authedFetch(`/api/hazards/${id}`, { method: 'DELETE' });
-      if (res.ok) {
+      if (isJsonResponse(res)) {
         setState(await res.json());
         setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
       }
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleToggleEdge = useCallback(
     async (id: string) => {
+      if (localMode && localEngineRef.current) {
+        localEngineRef.current.toggleEdgeBlock(id);
+        syncLocalEngine();
+        return;
+      }
       const res = await authedFetch(`/api/edges/${id}/toggle`, { method: 'POST' });
-      if (res.ok) {
+      if (isJsonResponse(res)) {
         const data = await res.json();
         setState(data.state);
       }
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleCreateOrder = useCallback(
@@ -314,17 +404,22 @@ export default function App() {
       quantity: number;
       priority: PriorityLevel;
     }) => {
+      if (localMode && localEngineRef.current) {
+        localEngineRef.current.injectOrder(payload);
+        syncLocalEngine();
+        return;
+      }
       const res = await authedFetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (res.ok) {
+      if (isJsonResponse(res)) {
         const data = await res.json();
         setState(data.state);
       }
     },
-    [authedFetch],
+    [authedFetch, localMode, syncLocalEngine],
   );
 
   const handleQuickOrder = useCallback(
@@ -341,17 +436,23 @@ export default function App() {
 
   const handleSendCommand = useCallback(
     async (command: string): Promise<string | undefined> => {
+      if (localMode && localEngineRef.current) {
+        const opLabel = operator?.email || operator?.name;
+        const result = localEngineRef.current.executeOperatorCommand(command, opLabel);
+        setState(cloneState(result.state));
+        return result.reply;
+      }
       const res = await authedFetch('/api/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command }),
       });
-      if (!res.ok) return undefined;
+      if (!isJsonResponse(res)) return undefined;
       const data = (await res.json()) as { reply: string; state: SimulationState };
       setState(data.state);
       return data.reply;
     },
-    [authedFetch],
+    [authedFetch, localMode, operator],
   );
 
   if (!authReady) {
