@@ -37,6 +37,7 @@ function base64UrlToBuffer(segment: string): Buffer {
 
 interface JwtHeader {
   alg?: string;
+  typ?: string;
   kid?: string;
   crit?: unknown;
 }
@@ -65,6 +66,10 @@ async function fetchJsonWithTimeout<T>(url: string, label: string): Promise<{ da
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) {
     throw new Error(`Failed to fetch ${label} (${res.status})`);
+  }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Unexpected content-type for ${label}`);
   }
   const maxAgeSec = parseMaxAgeSeconds(res.headers.get('cache-control'));
   const data = (await res.json()) as T;
@@ -106,7 +111,13 @@ function parseAndVerifyRs256Jwt(
     throw new Error(`Malformed ${label} ID token payload`);
   }
 
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid || header.crit !== undefined) {
+  if (
+    header.alg !== 'RS256' ||
+    (header.typ !== undefined && header.typ !== 'JWT') ||
+    typeof header.kid !== 'string' ||
+    !header.kid ||
+    header.crit !== undefined
+  ) {
     throw new Error(`Unsupported ${label} token algorithm or missing key ID`);
   }
 
@@ -271,15 +282,24 @@ export function createFirebaseAuthMiddleware() {
     const authProvider = req.headers['x-auth-provider'];
     const demoUserHeader = req.headers['x-operator-name'];
 
-    if (authHeader?.startsWith('Bearer ')) {
+    if (authHeader !== undefined) {
+      if (!authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ error: 'Malformed Authorization header' });
+      }
       const token = authHeader.slice(7).trim();
+      if (!token) {
+        return res.status(401).json({ error: 'Missing bearer token' });
+      }
       const projectId =
         cfg.clientConfig?.projectId ||
         (!cfg.requireAuth && typeof req.headers['x-firebase-project-id'] === 'string'
           ? req.headers['x-firebase-project-id'].trim()
           : '');
 
-      if (token && authProvider === 'google-oauth' && cfg.googleClientId) {
+      if (authProvider === 'google-oauth') {
+        if (!cfg.googleClientId) {
+          return res.status(401).json({ error: 'Google OAuth client ID is not configured on server' });
+        }
         try {
           req.operator = await verifyGoogleOAuthIdToken(token, cfg.googleClientId);
           return next();
@@ -290,7 +310,7 @@ export function createFirebaseAuthMiddleware() {
         }
       }
 
-      if (token && projectId) {
+      if (projectId) {
         try {
           req.operator = await verifyFirebaseIdToken(token, projectId);
           return next();
@@ -300,21 +320,26 @@ export function createFirebaseAuthMiddleware() {
           });
         }
       }
+
+      return res.status(401).json({ error: 'Unable to verify authentication token' });
     }
 
     if (cfg.requireAuth) {
       return res.status(401).json({ error: 'Firebase Google authentication required' });
     }
 
-    if (typeof demoUserHeader === 'string' && demoUserHeader.trim()) {
-      req.operator = {
-        uid: 'demo-operator',
-        email: null,
-        name: demoUserHeader.trim().slice(0, 64),
-        picture: null,
-        provider: 'local-demo',
-        mode: 'demo',
-      };
+    if (typeof demoUserHeader === 'string') {
+      const sanitizedName = demoUserHeader.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64);
+      if (sanitizedName) {
+        req.operator = {
+          uid: 'demo-operator',
+          email: null,
+          name: sanitizedName,
+          picture: null,
+          provider: 'local-demo',
+          mode: 'demo',
+        };
+      }
     }
 
     return next();

@@ -27,6 +27,9 @@ describe('AEGIS-SWARM Express API', () => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     expect(healthRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(healthRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(healthRes.headers.get('content-security-policy')).toContain("object-src 'none'");
+    expect(healthRes.headers.get('cross-origin-opener-policy')).toBe('same-origin-allow-popups');
+    expect(healthRes.headers.get('cache-control')).toBe('no-store');
     const health = await healthRes.json();
     expect(health.ok).toBe(true);
 
@@ -123,5 +126,22 @@ describe('AEGIS-SWARM Express API', () => {
       body: JSON.stringify({ command: 'x'.repeat(501) }),
     });
     expect(longCmd.status).toBe(400);
+
+    const malformedJson = await fetch(`${baseUrl}/api/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not-valid-json',
+    });
+    expect(malformedJson.status).toBe(400);
+    const malformedBody = await malformedJson.json();
+    expect(malformedBody.error).toBe('Malformed request payload');
+
+    const badId = await fetch(`${baseUrl}/api/edges/bad$id!/toggle`, { method: 'POST' });
+    expect(badId.status).toBe(400);
+
+    const evilOriginRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    expect(evilOriginRes.headers.get('access-control-allow-origin')).toBeNull();
   });
 });

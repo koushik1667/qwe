@@ -165,8 +165,9 @@ export function TopBar({
           <button
             type="button"
             aria-pressed={state.running}
+            aria-label={state.running ? 'Pause simulation' : 'Resume simulation'}
             onClick={() => onControl(state.running ? 'pause' : 'play')}
-            className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+            className={`inline-flex min-h-7 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
               state.running
                 ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
                 : 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
@@ -185,7 +186,7 @@ export function TopBar({
             title="Advance 1 tick"
             aria-label="Advance simulation by 1 tick"
             onClick={() => onControl('step')}
-            className="rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300"
+            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-cyan-300"
           >
             <StepForward className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -195,7 +196,7 @@ export function TopBar({
             title="Reset Scenario"
             aria-label="Reset current disaster scenario"
             onClick={() => onControl('reset')}
-            className="rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-rose-300"
+            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-rose-300"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -249,7 +250,7 @@ export function TopBar({
             title="Sign Out"
             aria-label="Sign out of operator session"
             onClick={onSignOut}
-            className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-rose-300"
+            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-rose-300"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

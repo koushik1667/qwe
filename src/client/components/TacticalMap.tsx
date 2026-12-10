@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CloudLightning,
@@ -54,8 +54,18 @@ export function TacticalMap({
 }: TacticalMapProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [mapMode, setMapMode] = useState<'inspect' | HazardType>('inspect');
+  const [deployNodeId, setDeployNodeId] = useState<string>('J-BR-MID');
   const [showAirCorridors, setShowAirCorridors] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
+
+  useEffect(() => {
+    if (mapMode === 'inspect') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMapMode('inspect');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mapMode]);
 
   const nodeMap = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes]);
   const supplierByNode = useMemo(
@@ -169,9 +179,47 @@ export function TacticalMap({
             danger
           />
           {mapMode !== 'inspect' && (
-            <span role="status" className="ml-2 rounded bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-200">
-              Click anywhere on map to deploy {mapMode.replace('_', ' ')}
-            </span>
+            <div
+              role="region"
+              aria-label="Keyboard hazard deployment"
+              className="ml-1 flex flex-wrap items-center gap-1.5 rounded bg-rose-950/60 px-2 py-0.5 text-[11px] text-rose-200"
+            >
+              <span role="status">Click map or pick sector for {mapMode.replace('_', ' ')}:</span>
+              <label htmlFor="hazard-sector-select" className="sr-only">
+                Target sector for hazard deployment
+              </label>
+              <select
+                id="hazard-sector-select"
+                value={deployNodeId}
+                onChange={(e) => setDeployNodeId(e.target.value)}
+                className="rounded border border-rose-500/40 bg-[#070b14] px-1.5 py-0.5 text-[11px] text-slate-100"
+              >
+                {state.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = nodeMap.get(deployNodeId);
+                  if (target) onSpawnHazard(mapMode, target.x, target.y);
+                  setMapMode('inspect');
+                }}
+                className="rounded bg-rose-500/35 px-2 py-0.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/50"
+              >
+                Deploy Here
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapMode('inspect')}
+                aria-label="Cancel hazard placement"
+                className="rounded border border-rose-500/40 px-1.5 py-0.5 text-[11px] text-rose-200 hover:bg-rose-900/50"
+              >
+                Cancel
+              </button>
+            </div>
           )}
         </div>
 
@@ -323,7 +371,7 @@ export function TacticalMap({
                   selectHazard();
                 }}
                 onKeyDown={(e) => handleEntityKeyDown(e, selectHazard)}
-                className="cursor-pointer"
+                className="tac-entity cursor-pointer"
               >
                 <title>{`${h.name} (${Math.round(h.severity * 100)}% severity)`}</title>
                 <circle
@@ -418,7 +466,7 @@ export function TacticalMap({
                   selectEdge();
                 }}
                 onKeyDown={(e) => handleEntityKeyDown(e, selectEdge)}
-                className="cursor-pointer"
+                className="tac-entity cursor-pointer"
               >
                 <title>{`${edge.name} (${edge.status} · Risk ${edge.riskScore}/100)`}</title>
                 <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="transparent" strokeWidth="12" />
@@ -444,6 +492,14 @@ export function TacticalMap({
                     <circle r="6.5" fill="#082f49" stroke="#38bdf8" strokeWidth="1.1" />
                     <text textAnchor="middle" y="3" fill="#7dd3fc" fontSize="8" fontWeight="700">
                       ~
+                    </text>
+                  </g>
+                )}
+                {edge.status === 'CONGESTED' && (
+                  <g transform={`translate(${midX}, ${midY})`}>
+                    <circle r="6" fill="#451a03" stroke="#f59e0b" strokeWidth="1.1" />
+                    <text textAnchor="middle" y="3" fill="#fcd34d" fontSize="8" fontWeight="800">
+                      !
                     </text>
                   </g>
                 )}
@@ -507,7 +563,7 @@ export function TacticalMap({
                     selectSupplier();
                   }}
                   onKeyDown={(e) => handleEntityKeyDown(e, selectSupplier)}
-                  className="cursor-pointer"
+                  className="tac-entity cursor-pointer"
                 >
                   <title>{`${node.name} (${pct}% stock)`}</title>
                   {isSel && <circle r="21" fill="none" stroke="#22d3ee" strokeWidth="2" />}
@@ -579,7 +635,7 @@ export function TacticalMap({
                   selectDemand();
                 }}
                 onKeyDown={(e) => handleEntityKeyDown(e, selectDemand)}
-                className="cursor-pointer"
+                className="tac-entity cursor-pointer"
               >
                 <title>{`${node.name} (${dem?.priority ?? 'MODERATE'} · ${avgFill}% stocked)`}</title>
                 {dem?.priority === 'CRITICAL' && (
@@ -660,10 +716,13 @@ export function TacticalMap({
                   selectVehicle();
                 }}
                 onKeyDown={(e) => handleEntityKeyDown(e, selectVehicle)}
-                className="cursor-pointer transition-transform duration-300"
+                className="tac-entity cursor-pointer transition-transform duration-300"
               >
                 <title>{`${veh.callsign} (${veh.status.replace(/_/g, ' ')})`}</title>
                 {isSel && <circle r="17" fill="none" stroke="#ffffff" strokeWidth="2" />}
+                {veh.status === 'REROUTING' && (
+                  <circle r="15" fill="none" stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="3 2" />
+                )}
                 {isMoving && (
                   <circle r="13" fill={fill} fillOpacity="0.16" stroke={fill} strokeOpacity="0.45" />
                 )}

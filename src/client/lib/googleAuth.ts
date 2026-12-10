@@ -71,6 +71,16 @@ export function loadGoogleGsiScript(): Promise<void> {
   return gsiLoadPromise;
 }
 
+export function sanitizeHttpsUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function decodeGoogleCredential(idToken: string): GoogleOAuthSession | null {
   try {
     const parts = idToken.split('.');
@@ -92,10 +102,11 @@ export function decodeGoogleCredential(idToken: string): GoogleOAuthSession | nu
     if (payload.exp <= Math.floor(Date.now() / 1000)) return null;
 
     const email = typeof payload.email === 'string' ? payload.email : null;
-    const name = typeof payload.name === 'string' && payload.name.trim()
-      ? payload.name
-      : email || 'Google Operator';
-    const picture = typeof payload.picture === 'string' ? payload.picture : null;
+    const name =
+      typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : email || 'Google Operator';
+    const picture = sanitizeHttpsUrl(payload.picture);
 
     return {
       idToken,
@@ -114,12 +125,29 @@ export function getSavedGoogleOAuthSession(): GoogleOAuthSession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as GoogleOAuthSession;
-    if (!parsed.idToken || !parsed.exp || parsed.exp <= Math.floor(Date.now() / 1000)) {
+    const parsed = JSON.parse(raw) as Partial<Record<keyof GoogleOAuthSession, unknown>>;
+    if (
+      typeof parsed.idToken !== 'string' ||
+      !parsed.idToken ||
+      typeof parsed.uid !== 'string' ||
+      !parsed.uid ||
+      typeof parsed.name !== 'string' ||
+      !parsed.name ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= Math.floor(Date.now() / 1000)
+    ) {
       sessionStorage.removeItem(SESSION_KEY);
       return null;
     }
-    return parsed;
+    return {
+      idToken: parsed.idToken,
+      uid: parsed.uid,
+      name: parsed.name,
+      email: typeof parsed.email === 'string' ? parsed.email : null,
+      picture: sanitizeHttpsUrl(parsed.picture),
+      exp: parsed.exp,
+    };
   } catch {
     return null;
   }

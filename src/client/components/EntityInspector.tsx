@@ -187,9 +187,9 @@ function DemandDetails({
                 title={`Dispatch ${SUPPLY_META[cat].label}`}
                 aria-label={`Dispatch ${SUPPLY_META[cat].label} to ${demand.name}`}
                 onClick={() => onQuickOrder(demand.id, cat)}
-                className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/35"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/35"
               >
-                <PlusCircle className="inline h-3 w-3" aria-hidden="true" />
+                <PlusCircle className="inline h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           );
@@ -316,9 +316,9 @@ export function EntityInspector({
         type="button"
         onClick={onClose}
         aria-label="Close entity inspector"
-        className="absolute right-2.5 top-2.5 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+        className="absolute right-2 top-2 inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
       >
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
+        <X className="h-4 w-4" aria-hidden="true" />
       </button>
       {content}
     </div>

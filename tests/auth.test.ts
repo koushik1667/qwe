@@ -8,7 +8,7 @@ import {
   verifyGoogleOAuthTokenWithJwks,
 } from '../src/server/firebaseAuth.js';
 import { parseFirebaseConfigSnippet } from '../src/client/lib/firebase.js';
-import { decodeGoogleCredential } from '../src/client/lib/googleAuth.js';
+import { decodeGoogleCredential, sanitizeHttpsUrl } from '../src/client/lib/googleAuth.js';
 
 function signJwt(
   payload: Record<string, unknown>,
@@ -218,6 +218,12 @@ describe('Firebase Auth & Config Integration', () => {
     const decoded = decodeGoogleCredential(utf8Jwt);
     expect(decoded?.name).toBe('Cmdr. Renée Müller');
 
+    expect(sanitizeHttpsUrl('https://lh3.googleusercontent.com/a/photo')).toBe(
+      'https://lh3.googleusercontent.com/a/photo',
+    );
+    expect(sanitizeHttpsUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizeHttpsUrl('http://insecure.example.com/p.png')).toBeNull();
+
     const expiredJwt = `${b64u({ alg: 'RS256' })}.${b64u({
       sub: 'sub-exp',
       exp: 1000,
@@ -225,7 +231,7 @@ describe('Firebase Auth & Config Integration', () => {
     expect(decodeGoogleCredential(expiredJwt)).toBeNull();
   });
 
-  it('enforces REQUIRE_FIREBASE_AUTH in Express middleware and supports demo operator header', async () => {
+  it('enforces REQUIRE_FIREBASE_AUTH in Express middleware and rejects malformed Authorization headers', async () => {
     process.env.VITE_GOOGLE_CLIENT_ID = 'client-123.apps.googleusercontent.com';
     process.env.REQUIRE_FIREBASE_AUTH = 'true';
     expect(getFirebaseServerConfig().requireAuth).toBe(true);
@@ -252,9 +258,23 @@ describe('Firebase Auth & Config Integration', () => {
     expect(statusCode).toBe(401);
     expect(jsonBody).toMatchObject({ error: expect.stringMatching(/authentication required/i) });
 
-    // Demo mode allowed when REQUIRE_FIREBASE_AUTH=false
+    // Even when REQUIRE_FIREBASE_AUTH=false, malformed Authorization headers must be rejected
     process.env.REQUIRE_FIREBASE_AUTH = 'false';
-    const demoReq = { headers: { 'x-operator-name': 'Local Commander' } } as unknown as Request;
+    let badAuthStatus = 200;
+    const badRes = {
+      status(code: number) {
+        badAuthStatus = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+    } as unknown as Response;
+    await middleware({ headers: { authorization: 'Basic dXNlcjpwYXNz' } } as Request, badRes, () => {});
+    expect(badAuthStatus).toBe(401);
+
+    // Demo mode allowed when REQUIRE_FIREBASE_AUTH=false, sanitizing control chars
+    const demoReq = { headers: { 'x-operator-name': 'Local\nCommander\x00' } } as unknown as Request;
     let demoNext = false;
     await middleware(demoReq, res, () => {
       demoNext = true;

@@ -99,6 +99,7 @@ export function AuthGate({
 
         {authError && (
           <div
+            id="auth-error-banner"
             role="alert"
             aria-live="assertive"
             className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2.5 text-xs text-rose-200"
@@ -109,7 +110,7 @@ export function AuthGate({
         )}
 
         {googleClientId && (
-          <div className="mb-3 flex flex-col items-center">
+          <div role="region" aria-label="Google Identity Services Sign-In" className="mb-3 flex flex-col items-center">
             <div
               ref={gsiBtnRef}
               className="flex min-h-[42px] w-full justify-center overflow-hidden rounded-lg"
@@ -121,6 +122,7 @@ export function AuthGate({
           <button
             type="button"
             disabled={!firebaseReady || authLoading}
+            aria-busy={authLoading}
             onClick={() => void onGoogleLogin()}
             className={`flex w-full items-center justify-center gap-2.5 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-lg transition disabled:cursor-not-allowed disabled:opacity-45 ${
               googleClientId && gsiReady
@@ -168,6 +170,8 @@ export function AuthGate({
                     type="email"
                     required
                     autoComplete="email"
+                    aria-invalid={Boolean(authError)}
+                    aria-describedby={authError ? 'auth-error-banner' : undefined}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="operator@agency.gov"
@@ -184,6 +188,8 @@ export function AuthGate({
                     required
                     minLength={6}
                     autoComplete={isRegister ? 'new-password' : 'current-password'}
+                    aria-invalid={Boolean(authError)}
+                    aria-describedby={authError ? 'auth-error-banner' : undefined}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Password (min 6 chars)"
@@ -201,6 +207,7 @@ export function AuthGate({
                   <button
                     type="submit"
                     disabled={authLoading}
+                    aria-busy={authLoading}
                     className="flex items-center gap-1 rounded-lg bg-cyan-500/25 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/40 disabled:opacity-50"
                   >
                     <Lock className="h-3 w-3" aria-hidden="true" />

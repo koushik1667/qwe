@@ -42,6 +42,7 @@ export default function App() {
     selected,
     setSelected,
     actionError,
+    srAnnouncement,
     dismissActionError,
     handleControl,
     handleScenarioChange,
@@ -88,6 +89,10 @@ export default function App() {
       >
         Skip to tactical command center
       </a>
+
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {srAnnouncement}
+      </div>
 
       <TopBar
         state={state}

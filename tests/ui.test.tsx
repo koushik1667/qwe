@@ -5,6 +5,9 @@ import { AuthGate } from '../src/client/components/AuthGate.js';
 import { TopBar } from '../src/client/components/TopBar.js';
 import { TacticalMap } from '../src/client/components/TacticalMap.js';
 import { SwarmPanel } from '../src/client/components/SwarmPanel.js';
+import { SupplyTab } from '../src/client/components/tabs/SupplyTab.js';
+import { FleetTab } from '../src/client/components/tabs/FleetTab.js';
+import { WeatherTab } from '../src/client/components/tabs/WeatherTab.js';
 
 describe('UI Accessibility & Component Semantics', () => {
   it('renders AuthGate with main landmark, alert role on error, and labeled controls', () => {
@@ -83,5 +86,26 @@ describe('UI Accessibility & Component Semantics', () => {
     expect(panelHtml).toContain('aria-selected="true"');
     expect(panelHtml).toContain('role="tabpanel"');
     expect(panelHtml).toContain('aria-label="Send swarm command"');
+    expect(panelHtml).toContain('aria-relevant="additions"');
+
+    const supplyHtml = renderToStaticMarkup(
+      <SupplyTab state={state} selected={null} onSelect={noop} onCreateOrder={noop} />,
+    );
+    expect(supplyHtml).toContain('for="sos-zone"');
+    expect(supplyHtml).toContain('for="sos-category"');
+    expect(supplyHtml).toContain('for="sos-qty"');
+    expect(supplyHtml).toContain('for="sos-priority"');
+
+    const fleetHtml = renderToStaticMarkup(
+      <FleetTab state={state} selected={null} onSelect={noop} />,
+    );
+    expect(fleetHtml).toContain('<button');
+    expect(fleetHtml).toContain('aria-pressed="false"');
+
+    const weatherHtml = renderToStaticMarkup(
+      <WeatherTab state={state} onRemoveHazard={noop} onSpawnHazard={noop} />,
+    );
+    expect(weatherHtml).toContain('aria-label="Clear hazard');
+    expect(weatherHtml).toContain('Corridor Network Status');
   });
 });

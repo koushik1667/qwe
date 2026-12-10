@@ -1175,14 +1175,15 @@ export class SwarmEngine {
     rawCommand: string,
     operatorLabel?: string,
   ): { reply: string; state: SimulationState } {
-    const cmd = rawCommand.trim();
+    const cmd = rawCommand.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
+    const safeOp = operatorLabel?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64);
 
     this.logMessage(
       'Operator',
       'SwarmOrchestrator',
       'OPERATOR_CMD',
       'info',
-      operatorLabel ? `[${operatorLabel}] ${cmd}` : cmd,
+      safeOp ? `[${safeOp}] ${cmd}` : cmd,
     );
 
     const intent = parseOperatorCommand(cmd, this.state.nodes, this.state.demandZones);

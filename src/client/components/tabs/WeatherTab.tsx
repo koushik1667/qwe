@@ -52,7 +52,7 @@ export function WeatherTab({ state, onRemoveHazard, onSpawnHazard }: WeatherTabP
                     onClick={() => onRemoveHazard(h.id)}
                     title="Clear hazard"
                     aria-label={`Clear hazard ${h.name}`}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -178,6 +178,9 @@ function ThroughputSparkline({
       className="h-24 w-full rounded bg-[#070b14]"
     >
       <title>Swarm Deliveries and Corridor Risk Trend</title>
+      <desc>
+        Line chart comparing cumulative deliveries ({latest.delivered}) and average corridor risk ({latest.risk}%) over {history.length} ticks.
+      </desc>
       <polyline fill="none" stroke="#10b981" strokeWidth="2" points={pointsDel} />
       <polyline
         fill="none"

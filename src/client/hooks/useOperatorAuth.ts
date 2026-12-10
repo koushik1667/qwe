@@ -18,6 +18,7 @@ import {
   decodeGoogleCredential,
   getEnvGoogleClientId,
   getSavedGoogleOAuthSession,
+  sanitizeHttpsUrl,
   saveGoogleOAuthSession,
 } from '../lib/googleAuth.js';
 import type { OperatorSession } from '../components/TopBar.js';
@@ -100,7 +101,7 @@ export function useOperatorAuth() {
         mode: 'firebase',
         name: firebaseUser.displayName || firebaseUser.email || 'Google Operator',
         email: firebaseUser.email,
-        photoUrl: firebaseUser.photoURL,
+        photoUrl: sanitizeHttpsUrl(firebaseUser.photoURL),
       };
     }
     if (googleOAuth) {
@@ -108,7 +109,7 @@ export function useOperatorAuth() {
         mode: 'firebase',
         name: googleOAuth.name,
         email: googleOAuth.email,
-        photoUrl: googleOAuth.picture,
+        photoUrl: sanitizeHttpsUrl(googleOAuth.picture),
       };
     }
     return demoOperator;

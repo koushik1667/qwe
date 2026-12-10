@@ -41,6 +41,7 @@ export function useSwarmSimulation({
   const [selected, setSelected] = useState<SelectedEntity>(null);
   const [localMode, setLocalMode] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [srAnnouncement, setSrAnnouncement] = useState('');
   const localEngineRef = useRef<SwarmEngine | null>(null);
 
   const syncLocalEngine = useCallback(() => {
@@ -123,8 +124,14 @@ export function useSwarmSimulation({
           onAuthRejected(body?.error || 'Authentication required to access command telemetry.');
           return;
         }
-        if (!isJsonResponse(r)) {
+        const hasJsonContent = r.headers.get('content-type')?.includes('application/json') ?? false;
+        if (!hasJsonContent || r.status === 404) {
           activateLocalEngine();
+          return;
+        }
+        if (!r.ok) {
+          const body = (await r.json().catch(() => null)) as { error?: string } | null;
+          if (active) setActionError(body?.error || `Telemetry server error (${r.status})`);
           return;
         }
         const data = (await r.json()) as SimulationState;
@@ -183,6 +190,20 @@ export function useSwarmSimulation({
 
   const handleControl = useCallback(
     async (action: 'play' | 'pause' | 'step' | 'speed' | 'reset', speed?: 1 | 2 | 4) => {
+      const announceControl = () => {
+        const msg =
+          action === 'play'
+            ? 'Simulation resumed.'
+            : action === 'pause'
+              ? 'Simulation paused.'
+              : action === 'step'
+                ? 'Simulation advanced by 1 tick.'
+                : action === 'speed' && speed
+                  ? `Simulation speed set to ${speed}x.`
+                  : 'Scenario reset.';
+        setSrAnnouncement(msg);
+      };
+
       if (localMode && localEngineRef.current) {
         const engine = localEngineRef.current;
         if (action === 'play') engine.setRunning(true);
@@ -191,6 +212,7 @@ export function useSwarmSimulation({
         else if (action === 'speed' && speed) engine.setSpeed(speed);
         else if (action === 'reset') engine.loadScenario(engine.getState().scenarioId);
         syncLocalEngine();
+        announceControl();
         return;
       }
       await runApiMutation<SimulationState>(
@@ -200,7 +222,10 @@ export function useSwarmSimulation({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action, speed }),
         },
-        setState,
+        (next) => {
+          setState(next);
+          announceControl();
+        },
       );
     },
     [localMode, runApiMutation, syncLocalEngine],
@@ -212,6 +237,7 @@ export function useSwarmSimulation({
         localEngineRef.current.loadScenario(scenarioId);
         syncLocalEngine();
         setSelected(null);
+        setSrAnnouncement(`Switched scenario to ${scenarioId.replace(/_/g, ' ')}.`);
         return;
       }
       await runApiMutation<SimulationState>(
@@ -220,6 +246,7 @@ export function useSwarmSimulation({
         (next) => {
           setState(next);
           setSelected(null);
+          setSrAnnouncement(`Switched scenario to ${scenarioId.replace(/_/g, ' ')}.`);
         },
       );
     },
@@ -231,6 +258,7 @@ export function useSwarmSimulation({
       if (localMode && localEngineRef.current) {
         localEngineRef.current.addHazard({ type, x, y });
         syncLocalEngine();
+        setSrAnnouncement(`Deployed ${type.replace(/_/g, ' ')} hazard at coordinates ${x}, ${y}.`);
         return;
       }
       await runApiMutation<{ state: SimulationState }>(
@@ -240,7 +268,10 @@ export function useSwarmSimulation({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type, x, y }),
         },
-        (data) => setState(data.state),
+        (data) => {
+          setState(data.state);
+          setSrAnnouncement(`Deployed ${type.replace(/_/g, ' ')} hazard at coordinates ${x}, ${y}.`);
+        },
       );
     },
     [localMode, runApiMutation, syncLocalEngine],
@@ -252,6 +283,7 @@ export function useSwarmSimulation({
         localEngineRef.current.removeHazard(id);
         syncLocalEngine();
         setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
+        setSrAnnouncement('Cleared hazard zone.');
         return;
       }
       await runApiMutation<SimulationState>(
@@ -260,6 +292,7 @@ export function useSwarmSimulation({
         (next) => {
           setState(next);
           setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
+          setSrAnnouncement('Cleared hazard zone.');
         },
       );
     },
@@ -269,14 +302,20 @@ export function useSwarmSimulation({
   const handleToggleEdge = useCallback(
     async (id: string) => {
       if (localMode && localEngineRef.current) {
-        localEngineRef.current.toggleEdgeBlock(id);
+        const edge = localEngineRef.current.toggleEdgeBlock(id);
         syncLocalEngine();
+        if (edge) setSrAnnouncement(`Corridor ${edge.name} ${edge.manualBlocked ? 'closed' : 'reopened'}.`);
         return;
       }
-      await runApiMutation<{ state: SimulationState }>(
+      await runApiMutation<{ edge: { name: string; manualBlocked?: boolean }; state: SimulationState }>(
         `/api/edges/${id}/toggle`,
         { method: 'POST' },
-        (data) => setState(data.state),
+        (data) => {
+          setState(data.state);
+          setSrAnnouncement(
+            `Corridor ${data.edge.name} ${data.edge.manualBlocked ? 'closed' : 'reopened'}.`,
+          );
+        },
       );
     },
     [localMode, runApiMutation, syncLocalEngine],
@@ -292,6 +331,7 @@ export function useSwarmSimulation({
       if (localMode && localEngineRef.current) {
         localEngineRef.current.injectOrder(payload);
         syncLocalEngine();
+        setSrAnnouncement(`Dispatched ${payload.priority} ${payload.category} relief order.`);
         return;
       }
       await runApiMutation<{ state: SimulationState }>(
@@ -301,7 +341,10 @@ export function useSwarmSimulation({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         },
-        (data) => setState(data.state),
+        (data) => {
+          setState(data.state);
+          setSrAnnouncement(`Dispatched ${payload.priority} ${payload.category} relief order.`);
+        },
       );
     },
     [localMode, runApiMutation, syncLocalEngine],
@@ -351,6 +394,7 @@ export function useSwarmSimulation({
     selected,
     setSelected,
     actionError,
+    srAnnouncement,
     dismissActionError: () => setActionError(null),
     handleControl,
     handleScenarioChange,

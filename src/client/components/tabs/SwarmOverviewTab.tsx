@@ -123,6 +123,7 @@ export function SwarmOverviewTab({ state, onSendCommand }: SwarmOverviewTabProps
         <div
           role="log"
           aria-live="off"
+          aria-relevant="additions"
           aria-label="Agent communication messages"
           className="flex-1 space-y-1.5 overflow-y-auto p-2 font-mono text-[11px]"
         >
@@ -216,8 +217,9 @@ export function SwarmOverviewTab({ state, onSendCommand }: SwarmOverviewTabProps
           <button
             type="submit"
             disabled={submittingCmd}
+            aria-busy={submittingCmd}
             aria-label="Send swarm command"
-            className="flex items-center gap-1 rounded-lg bg-cyan-500/25 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/40 disabled:opacity-50"
+            className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-lg bg-cyan-500/25 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/40 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
