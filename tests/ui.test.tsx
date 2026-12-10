@@ -5,6 +5,7 @@ import { AuthGate } from '../src/client/components/AuthGate.js';
 import { TopBar } from '../src/client/components/TopBar.js';
 import { TacticalMap } from '../src/client/components/TacticalMap.js';
 import { SwarmPanel } from '../src/client/components/SwarmPanel.js';
+import { LandingPage } from '../src/client/components/LandingPage.js';
 import { SupplyTab } from '../src/client/components/tabs/SupplyTab.js';
 import { FleetTab } from '../src/client/components/tabs/FleetTab.js';
 import { WeatherTab } from '../src/client/components/tabs/WeatherTab.js';
@@ -107,5 +108,42 @@ describe('UI Accessibility & Component Semantics', () => {
     );
     expect(weatherHtml).toContain('aria-label="Clear hazard');
     expect(weatherHtml).toContain('Corridor Network Status');
+  });
+
+  it('renders LandingPage with all 10 sections in order, Host Grotesk styling, and WCAG controls', () => {
+    const noop = vi.fn();
+    const html = renderToStaticMarkup(
+      <LandingPage isAuthenticated={false} onLaunchAuth={noop} onLaunchDemo={noop} />,
+    );
+
+    expect(html).toContain('Skip to main content');
+    expect(html).toContain('<header');
+    expect(html).toContain('<main id="landing-main"');
+    expect(html).toContain('<footer');
+    expect(html).toContain('Autonomous relief logistics, routed through disaster.');
+    expect(html).toContain('aegis-swarm.app/console');
+    expect(html).toContain('Recommended');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-expanded="false"');
+
+    // Verify all 10 sections appear in the exact required order
+    const markers = [
+      'AEGIS-SWARM',
+      'Autonomous relief logistics',
+      'Modeled on multi-agency',
+      'Built to keep relief flowing',
+      'How the swarm coordinates each tick',
+      'Built from real-world crisis drill friction',
+      'Deployment tiers for every scale',
+      'Frequently asked questions',
+      'Ready to test autonomous routing',
+      '© 2026 AEGIS-SWARM',
+    ];
+    let prevIdx = -1;
+    for (const marker of markers) {
+      const idx = html.indexOf(marker);
+      expect(idx).toBeGreaterThan(prevIdx);
+      prevIdx = idx;
+    }
   });
 });

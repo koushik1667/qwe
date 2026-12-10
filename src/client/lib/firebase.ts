@@ -155,9 +155,12 @@ export function subscribeAuthState(auth: Auth, cb: (user: User | null) => void):
 
 export function formatFirebaseAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
   if (code === 'auth/popup-closed-by-user') return 'Google sign-in popup was closed before completion.';
   if (code === 'auth/popup-blocked') return 'Browser blocked the Google sign-in popup. Please allow popups for this origin.';
-  if (code === 'auth/unauthorized-domain') return 'This domain is not authorized in Firebase Console -> Authentication -> Settings -> Authorized domains (add localhost).';
+  if (code === 'auth/unauthorized-domain') {
+    return `Domain "${currentHost}" is not authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+  }
   if (code === 'auth/operation-not-allowed') return 'Google Sign-In provider is not enabled in Firebase Console -> Authentication -> Sign-in method.';
   if (code === 'auth/invalid-api-key') return 'Invalid Firebase API key. Check your Firebase project configuration.';
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {

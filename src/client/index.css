@@ -7,13 +7,8 @@
     min-height: 100%;
   }
 
-  @media (min-width: 1024px) {
-    html,
-    body,
-    #root {
-      height: 100%;
-      overflow: hidden;
-    }
+  .font-host-grotesk {
+    font-family: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
   }
 
   button:focus-visible,
@@ -25,6 +20,19 @@
   [role="tabpanel"]:focus-visible,
   .tac-entity:focus-visible {
     outline: 2px solid #22d3ee;
+    outline-offset: 2px;
+  }
+
+  .landing-surface button:focus-visible,
+  .landing-surface a:focus-visible,
+  .landing-surface summary:focus-visible {
+    outline: 2px solid #2e5bff;
+    outline-offset: 2px;
+  }
+
+  .landing-inverse button:focus-visible,
+  .landing-inverse a:focus-visible {
+    outline: 2px solid #fcfcfd;
     outline-offset: 2px;
   }
 

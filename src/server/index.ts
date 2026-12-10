@@ -47,7 +47,8 @@ function securityHeadersMiddleware(_req: Request, res: Response, next: NextFunct
     [
       "default-src 'self'",
       scriptSrc,
-      "style-src 'self' 'unsafe-inline' https://accounts.google.com",
+      "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
       "img-src 'self' data: https://*.googleusercontent.com https://*.gstatic.com",
       "connect-src 'self' https://accounts.google.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com",
       'frame-src https://accounts.google.com https://*.firebaseapp.com',

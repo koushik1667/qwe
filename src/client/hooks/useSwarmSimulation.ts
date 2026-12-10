@@ -8,17 +8,44 @@ import type {
 } from '@shared/types.js';
 import { SwarmEngine } from '../../server/swarmEngine.js';
 import type { OperatorSession } from '../components/TopBar.js';
-import type { SelectedEntity } from '../components/TacticalMap.js';
+import type { SelectedEntity } from '../components/EntityInspector.js';
 
 function cloneState(s: SimulationState): SimulationState {
-  if (typeof structuredClone === 'function') {
-    return structuredClone(s);
-  }
+  if (typeof structuredClone === 'function') return structuredClone(s);
   return JSON.parse(JSON.stringify(s)) as SimulationState;
 }
 
 function isJsonResponse(res: Response): boolean {
   return res.ok && (res.headers.get('content-type')?.includes('application/json') ?? false);
+}
+
+async function consumeSseStream(
+  body: ReadableStream<Uint8Array>,
+  isActive: () => boolean,
+  onState: (next: SimulationState) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (isActive()) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop() ?? '';
+
+    for (const frame of frames) {
+      const dataLine = frame.split('\n').find((line) => line.startsWith('data: '));
+      if (!dataLine) continue;
+      try {
+        const parsed = JSON.parse(dataLine.slice(6)) as SimulationState;
+        if (isActive()) onState(parsed);
+      } catch {
+        // Ignore malformed keepalive frames
+      }
+    }
+  }
 }
 
 interface UseSwarmSimulationArgs {
@@ -44,12 +71,6 @@ export function useSwarmSimulation({
   const [srAnnouncement, setSrAnnouncement] = useState('');
   const localEngineRef = useRef<SwarmEngine | null>(null);
 
-  const syncLocalEngine = useCallback(() => {
-    if (localEngineRef.current) {
-      setState(cloneState(localEngineRef.current.getState()));
-    }
-  }, []);
-
   useEffect(() => {
     if (!operator) {
       setState(null);
@@ -70,7 +91,7 @@ export function useSwarmSimulation({
       setState(cloneState(localEngineRef.current.getState()));
     };
 
-    const connectAuthenticatedStream = async () => {
+    const connectStream = async () => {
       try {
         const res = await authedFetch('/api/stream', { signal: streamController.signal });
         if (res.status === 401 || res.status === 403) {
@@ -81,35 +102,11 @@ export function useSwarmSimulation({
           if (active) setConnected(false);
           return;
         }
-
         if (active) setConnected(true);
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (active) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() ?? '';
-
-          for (const frame of frames) {
-            const dataLine = frame
-              .split('\n')
-              .find((line) => line.startsWith('data: '));
-            if (!dataLine) continue;
-            try {
-              const parsed = JSON.parse(dataLine.slice(6)) as SimulationState;
-              if (active) {
-                setState(parsed);
-                setConnected(true);
-              }
-            } catch {
-              // Ignore malformed keepalive frames
-            }
-          }
-        }
+        await consumeSseStream(res.body, () => active, (parsed) => {
+          setState(parsed);
+          setConnected(true);
+        });
       } catch (err) {
         if (active && !(err instanceof DOMException && err.name === 'AbortError')) {
           setConnected(false);
@@ -138,11 +135,9 @@ export function useSwarmSimulation({
         if (!active) return;
         setLocalMode(false);
         setState(data);
-        void connectAuthenticatedStream();
+        void connectStream();
       })
-      .catch(() => {
-        activateLocalEngine();
-      });
+      .catch(activateLocalEngine);
 
     return () => {
       active = false;
@@ -163,162 +158,142 @@ export function useSwarmSimulation({
       if (now - lastStepAt >= intervalMs) {
         lastStepAt = now;
         engine.step();
-        syncLocalEngine();
+        setState(cloneState(engine.getState()));
       }
     }, 150);
-
     return () => clearInterval(timer);
-  }, [operator, localMode, syncLocalEngine]);
+  }, [operator, localMode]);
 
-  const runApiMutation = useCallback(
-    async <T,>(url: string, init: RequestInit, onSuccess: (data: T) => void): Promise<void> => {
+  const executeAction = useCallback(
+    async <T,>(
+      localOp: (engine: SwarmEngine) => T,
+      apiReq: { url: string; method?: string; body?: unknown },
+      extractResult: (payload: unknown) => { nextState: SimulationState; result: T },
+      onApplied?: (result: T) => void,
+    ): Promise<T | undefined> => {
+      if (localMode && localEngineRef.current) {
+        const result = localOp(localEngineRef.current);
+        setState(cloneState(localEngineRef.current.getState()));
+        onApplied?.(result);
+        return result;
+      }
+
       setActionError(null);
-      const res = await authedFetch(url, init);
+      const init: RequestInit = { method: apiReq.method ?? 'POST' };
+      if (apiReq.body !== undefined) {
+        init.headers = { 'Content-Type': 'application/json' };
+        init.body = JSON.stringify(apiReq.body);
+      }
+      const res = await authedFetch(apiReq.url, init);
       if (res.status === 401 || res.status === 403) {
         onAuthRejected('Session expired. Please sign in again.');
-        return;
+        return undefined;
       }
       if (!isJsonResponse(res)) {
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
         setActionError(errBody?.error || `Command failed (${res.status})`);
-        return;
+        return undefined;
       }
-      onSuccess((await res.json()) as T);
+      const { nextState, result } = extractResult(await res.json());
+      setState(nextState);
+      onApplied?.(result);
+      return result;
     },
-    [authedFetch, onAuthRejected],
+    [localMode, authedFetch, onAuthRejected],
   );
 
   const handleControl = useCallback(
     async (action: 'play' | 'pause' | 'step' | 'speed' | 'reset', speed?: 1 | 2 | 4) => {
-      const announceControl = () => {
-        const msg =
-          action === 'play'
-            ? 'Simulation resumed.'
-            : action === 'pause'
-              ? 'Simulation paused.'
-              : action === 'step'
-                ? 'Simulation advanced by 1 tick.'
-                : action === 'speed' && speed
-                  ? `Simulation speed set to ${speed}x.`
-                  : 'Scenario reset.';
-        setSrAnnouncement(msg);
-      };
+      const message =
+        action === 'play'
+          ? 'Simulation resumed.'
+          : action === 'pause'
+            ? 'Simulation paused.'
+            : action === 'step'
+              ? 'Simulation advanced by 1 tick.'
+              : action === 'speed' && speed
+                ? `Simulation speed set to ${speed}x.`
+                : 'Scenario reset.';
 
-      if (localMode && localEngineRef.current) {
-        const engine = localEngineRef.current;
-        if (action === 'play') engine.setRunning(true);
-        else if (action === 'pause') engine.setRunning(false);
-        else if (action === 'step') engine.step();
-        else if (action === 'speed' && speed) engine.setSpeed(speed);
-        else if (action === 'reset') engine.loadScenario(engine.getState().scenarioId);
-        syncLocalEngine();
-        announceControl();
-        return;
-      }
-      await runApiMutation<SimulationState>(
-        '/api/control',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action, speed }),
+      await executeAction(
+        (engine) => {
+          if (action === 'play') engine.setRunning(true);
+          else if (action === 'pause') engine.setRunning(false);
+          else if (action === 'step') engine.step();
+          else if (action === 'speed' && speed) engine.setSpeed(speed);
+          else if (action === 'reset') engine.loadScenario(engine.getState().scenarioId);
         },
-        (next) => {
-          setState(next);
-          announceControl();
-        },
+        { url: '/api/control', body: { action, speed } },
+        (payload) => ({ nextState: payload as SimulationState, result: undefined }),
+        () => setSrAnnouncement(message),
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleScenarioChange = useCallback(
     async (scenarioId: ScenarioPresetId) => {
-      if (localMode && localEngineRef.current) {
-        localEngineRef.current.loadScenario(scenarioId);
-        syncLocalEngine();
-        setSelected(null);
-        setSrAnnouncement(`Switched scenario to ${scenarioId.replace(/_/g, ' ')}.`);
-        return;
-      }
-      await runApiMutation<SimulationState>(
-        `/api/scenarios/${scenarioId}`,
-        { method: 'POST' },
-        (next) => {
-          setState(next);
+      await executeAction(
+        (engine) => {
+          engine.loadScenario(scenarioId);
+        },
+        { url: `/api/scenarios/${scenarioId}` },
+        (payload) => ({ nextState: payload as SimulationState, result: undefined }),
+        () => {
           setSelected(null);
           setSrAnnouncement(`Switched scenario to ${scenarioId.replace(/_/g, ' ')}.`);
         },
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleSpawnHazard = useCallback(
     async (type: HazardType, x: number, y: number) => {
-      if (localMode && localEngineRef.current) {
-        localEngineRef.current.addHazard({ type, x, y });
-        syncLocalEngine();
-        setSrAnnouncement(`Deployed ${type.replace(/_/g, ' ')} hazard at coordinates ${x}, ${y}.`);
-        return;
-      }
-      await runApiMutation<{ state: SimulationState }>(
-        '/api/hazards',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type, x, y }),
+      await executeAction(
+        (engine) => {
+          engine.addHazard({ type, x, y });
         },
-        (data) => {
-          setState(data.state);
-          setSrAnnouncement(`Deployed ${type.replace(/_/g, ' ')} hazard at coordinates ${x}, ${y}.`);
-        },
+        { url: '/api/hazards', body: { type, x, y } },
+        (payload) => ({ nextState: (payload as { state: SimulationState }).state, result: undefined }),
+        () => setSrAnnouncement(`Deployed ${type.replace(/_/g, ' ')} hazard at coordinates ${x}, ${y}.`),
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleRemoveHazard = useCallback(
     async (id: string) => {
-      if (localMode && localEngineRef.current) {
-        localEngineRef.current.removeHazard(id);
-        syncLocalEngine();
-        setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
-        setSrAnnouncement('Cleared hazard zone.');
-        return;
-      }
-      await runApiMutation<SimulationState>(
-        `/api/hazards/${id}`,
-        { method: 'DELETE' },
-        (next) => {
-          setState(next);
+      await executeAction(
+        (engine) => {
+          engine.removeHazard(id);
+        },
+        { url: `/api/hazards/${id}`, method: 'DELETE' },
+        (payload) => ({ nextState: payload as SimulationState, result: undefined }),
+        () => {
           setSelected((prev) => (prev?.kind === 'hazard' && prev.id === id ? null : prev));
           setSrAnnouncement('Cleared hazard zone.');
         },
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleToggleEdge = useCallback(
     async (id: string) => {
-      if (localMode && localEngineRef.current) {
-        const edge = localEngineRef.current.toggleEdgeBlock(id);
-        syncLocalEngine();
-        if (edge) setSrAnnouncement(`Corridor ${edge.name} ${edge.manualBlocked ? 'closed' : 'reopened'}.`);
-        return;
-      }
-      await runApiMutation<{ edge: { name: string; manualBlocked?: boolean }; state: SimulationState }>(
-        `/api/edges/${id}/toggle`,
-        { method: 'POST' },
-        (data) => {
-          setState(data.state);
-          setSrAnnouncement(
-            `Corridor ${data.edge.name} ${data.edge.manualBlocked ? 'closed' : 'reopened'}.`,
-          );
+      await executeAction(
+        (engine) => engine.toggleEdgeBlock(id),
+        { url: `/api/edges/${id}/toggle` },
+        (payload) => {
+          const data = payload as { edge: { name: string; manualBlocked?: boolean }; state: SimulationState };
+          return { nextState: data.state, result: data.edge };
+        },
+        (edge) => {
+          if (edge) setSrAnnouncement(`Corridor ${edge.name} ${edge.manualBlocked ? 'closed' : 'reopened'}.`);
         },
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleCreateOrder = useCallback(
@@ -328,64 +303,38 @@ export function useSwarmSimulation({
       quantity: number;
       priority: PriorityLevel;
     }) => {
-      if (localMode && localEngineRef.current) {
-        localEngineRef.current.injectOrder(payload);
-        syncLocalEngine();
-        setSrAnnouncement(`Dispatched ${payload.priority} ${payload.category} relief order.`);
-        return;
-      }
-      await runApiMutation<{ state: SimulationState }>(
-        '/api/orders',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+      await executeAction(
+        (engine) => {
+          engine.injectOrder(payload);
         },
-        (data) => {
-          setState(data.state);
-          setSrAnnouncement(`Dispatched ${payload.priority} ${payload.category} relief order.`);
-        },
+        { url: '/api/orders', body: payload },
+        (res) => ({ nextState: (res as { state: SimulationState }).state, result: undefined }),
+        () => setSrAnnouncement(`Dispatched ${payload.priority} ${payload.category} relief order.`),
       );
     },
-    [localMode, runApiMutation, syncLocalEngine],
+    [executeAction],
   );
 
   const handleQuickOrder = useCallback(
     (demandZoneId: string, category: SupplyCategory) => {
-      void handleCreateOrder({
-        demandZoneId,
-        category,
-        quantity: 55,
-        priority: 'CRITICAL',
-      });
+      void handleCreateOrder({ demandZoneId, category, quantity: 55, priority: 'CRITICAL' });
     },
     [handleCreateOrder],
   );
 
   const handleSendCommand = useCallback(
     async (command: string): Promise<string | undefined> => {
-      if (localMode && localEngineRef.current) {
-        const opLabel = operator?.email || operator?.name;
-        const result = localEngineRef.current.executeOperatorCommand(command, opLabel);
-        setState(cloneState(result.state));
-        return result.reply;
-      }
-      let reply: string | undefined;
-      await runApiMutation<{ reply: string; state: SimulationState }>(
-        '/api/command',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command }),
-        },
-        (data) => {
-          setState(data.state);
-          reply = data.reply;
+      const opLabel = operator?.email || operator?.name;
+      return executeAction(
+        (engine) => engine.executeOperatorCommand(command, opLabel).reply,
+        { url: '/api/command', body: { command } },
+        (res) => {
+          const data = res as { reply: string; state: SimulationState };
+          return { nextState: data.state, result: data.reply };
         },
       );
-      return reply;
     },
-    [localMode, operator, runApiMutation],
+    [executeAction, operator],
   );
 
   return {

@@ -11,6 +11,7 @@ interface AuthGateProps {
   onGoogleLogin: () => Promise<void>;
   onEmailLogin: (email: string, password: string, isRegister: boolean) => Promise<void>;
   onDemoLogin: () => void;
+  onBackToLanding?: () => void;
 }
 
 export function AuthGate({
@@ -22,6 +23,7 @@ export function AuthGate({
   onGoogleLogin,
   onEmailLogin,
   onDemoLogin,
+  onBackToLanding,
 }: AuthGateProps) {
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
@@ -219,7 +221,7 @@ export function AuthGate({
           </div>
         )}
 
-        <div className="mt-4 border-t border-slate-800/80 pt-3">
+        <div className="mt-4 space-y-2 border-t border-slate-800/80 pt-3">
           <button
             type="button"
             onClick={onDemoLogin}
@@ -227,6 +229,15 @@ export function AuthGate({
           >
             Continue in Local Operator Demo Mode
           </button>
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="w-full rounded-xl py-1.5 text-xs font-medium text-slate-400 transition hover:text-slate-200"
+            >
+              ← Back to AEGIS-SWARM Overview
+            </button>
+          )}
         </div>
       </section>
     </main>

@@ -28,6 +28,7 @@ interface TopBarProps {
   onControl: (action: 'play' | 'pause' | 'step' | 'speed' | 'reset', speed?: 1 | 2 | 4) => void;
   onScenarioChange: (scenarioId: ScenarioPresetId) => void;
   onSignOut: () => void;
+  onBackToLanding?: () => void;
 }
 
 export function TopBar({
@@ -37,6 +38,7 @@ export function TopBar({
   onControl,
   onScenarioChange,
   onSignOut,
+  onBackToLanding,
 }: TopBarProps) {
   const threatStyles: Record<SimulationState['threatLevel'], string> = {
     LOW: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
@@ -255,6 +257,16 @@ export function TopBar({
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        {onBackToLanding && (
+          <button
+            type="button"
+            onClick={onBackToLanding}
+            className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-200"
+          >
+            Overview
+          </button>
+        )}
       </div>
     </header>
   );
