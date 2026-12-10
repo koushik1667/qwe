@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0b111d;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #243249;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #35496a;
+  }
+}
+
+@keyframes routeDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+@keyframes radarPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+}
+
+.animate-route-dash {
+  animation: routeDash 1.1s linear infinite;
+}
+
+.animate-radar-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarPulse 2.8s ease-in-out infinite;
+}
